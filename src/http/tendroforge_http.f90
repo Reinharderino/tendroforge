@@ -1,5 +1,7 @@
 !> Petición y respuesta HTTP, independientes del servidor que las transporta.
 module tendroforge_http
+  use tendroforge_error, only: error_t, fail
+  use tendroforge_json, only: json_t, json_parse
   use tendroforge_pairs, only: pair_list_t
   use tendroforge_text, only: json_string, to_lower, to_text
   use tendroforge_url, only: parse_form
@@ -8,6 +10,7 @@ module tendroforge_http
   public :: request_t, response_t, new_request, reason_phrase
 
   character(len=*), parameter :: FORM_TYPE = 'application/x-www-form-urlencoded'
+  character(len=*), parameter :: JSON_TYPE = 'application/json'
 
   type :: request_t
     character(len=:), allocatable :: method
@@ -23,6 +26,8 @@ module tendroforge_http
     procedure :: header => request_header
     procedure :: param => request_param
     procedure :: read_form
+    procedure :: read_json
+    procedure, private :: media_type
   end type request_t
 
   type :: response_t
@@ -86,14 +91,39 @@ contains
     type(pair_list_t), intent(out) :: form
     logical, intent(out) :: ok
     character(len=:), allocatable :: content_type
+
+    content_type = self%media_type()
+    ok = content_type == FORM_TYPE .and. len(content_type) == len(FORM_TYPE)
+    if (ok) call parse_form(self%body, form, ok)
+  end subroutine read_form
+
+  !> Lee un cuerpo JSON. `error` vuelve con `json.content_type` (responde 415) o con `json.invalid` o
+  !> `json.too_deep` (responde 400).
+  subroutine read_json(self, doc, error)
+    class(request_t), intent(in) :: self
+    type(json_t), intent(out) :: doc
+    type(error_t), allocatable, intent(out) :: error
+    character(len=:), allocatable :: content_type
+
+    content_type = self%media_type()
+    if (content_type /= JSON_TYPE .or. len(content_type) /= len(JSON_TYPE)) then
+      call fail(error, 'json.content_type', 'Se esperaba Content-Type: application/json')
+      return
+    end if
+    call json_parse(self%body, doc, error)
+  end subroutine read_json
+
+  !> Tipo de contenido sin parámetros (`; charset=...`), en minúsculas.
+  function media_type(self) result(content_type)
+    class(request_t), intent(in) :: self
+    character(len=:), allocatable :: content_type
     integer :: separator
 
     content_type = to_lower(self%header('content-type'))
     separator = index(content_type, ';')
     if (separator > 0) content_type = content_type(:separator - 1)
-    ok = trim(content_type) == FORM_TYPE
-    if (ok) call parse_form(self%body, form, ok)
-  end subroutine read_form
+    content_type = trim(adjustl(content_type))
+  end function media_type
 
   subroutine write_body(self, content_type, body, status)
     class(response_t), intent(inout) :: self

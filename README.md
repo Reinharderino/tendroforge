@@ -77,6 +77,38 @@ Un valor inválido impide arrancar. Los nombres no llevan prefijo, igual que las
 libpq (`PGHOST`, `PGPASSWORD`...). La contraseña conviene darla en `PGPASSWORD` desde un secreto, no
 en la URL.
 
+### JSON
+
+```fortran
+subroutine crear(request, response)
+  type(request_t), intent(in) :: request
+  type(response_t), intent(inout) :: response
+  type(json_t) :: body
+  type(error_t), allocatable :: error
+  character(len=:), allocatable :: nombre
+  integer :: cantidad
+
+  call request%read_json(body, error)                              ! exige application/json
+  if (.not. allocated(error)) call body%get_text('/nombre', nombre, error)
+  if (.not. allocated(error)) call body%get_int('/items/0/cantidad', cantidad, error)
+  if (allocated(error)) then
+    select case (error%code)
+    case ('json.content_type'); call response%problem(415, error%message)
+    case ('json.invalid', 'json.too_deep'); call response%problem(400, error%message)
+    case default; call response%problem(422, error%message)      ! json.missing, json.wrong_type
+    end select
+    return
+  end if
+  ...
+end subroutine crear
+```
+
+Los campos se piden con JSON Pointer (RFC 6901): `/a/0/b`, con `~1` para `/` y `~0` para `~` dentro de
+una clave. También están `get_int64`, `get_real`, `get_logical`, `has`, `is_null`, `count` y `type_of`.
+El parser es estricto: rechaza comas finales, comentarios, `NaN`, ceros a la izquierda, contenido
+después del documento, UTF-8 inválido, `\u0000` y claves duplicadas, y no anida más de 64 niveles. Para
+escribir JSON, `json_string` escapa los textos.
+
 ### Frontend en otro origen (React, Vue...)
 
 Registra CORS antes que cualquier otro middleware, para que también cubra las respuestas que estos

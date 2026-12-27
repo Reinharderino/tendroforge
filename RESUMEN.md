@@ -15,7 +15,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Etapa | Estado |
 |---|---|
 | 1. Base, servidor HTTP y contenedor | Hecha |
-| 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | En curso: varios procesos, PostgreSQL y migraciones hechos; falta JSON |
+| 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | Hecha |
 | 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Pendiente |
 | 4. Un CRUD completo a mano, como referencia | Pendiente |
 | 5. Generador: `new app` y `scaffold <tabla>`, contratos protobuf | Pendiente |
@@ -37,11 +37,14 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
   parámetros por construcción.
 - Consultas con lambdas en archivos `.f90f` (`from(t)%where(p => p%precio > x)%take(20)`), que
   `forge transpile` convierte en llamadas al builder. La CI comprueba que los generados estén al día.
-- App de ejemplo en `examples/hola`, con un módulo separado en dominio y HTTP.
+- Lectura de JSON estricta (RFC 8259) con JSON Pointer: rechaza claves duplicadas, UTF-8 inválido y
+  anidamiento de más de 64 niveles. `request%read_json` exige `application/json`.
+- App de ejemplo en `examples/hola`, con un módulo separado en dominio y HTTP; responde HTML, formularios
+  y JSON (`POST /api/hello`).
 
 ## Qué se comprobó
 
-- 218 comprobaciones del framework, 14 del transpilador, el test del módulo de ejemplo y 53 de punta a
+- 285 comprobaciones del framework, 14 del transpilador, el test del módulo de ejemplo y 61 de punta a
   punta: todas pasan, sobre la imagen oficial `ubuntu:24.04`.
 - Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers
   con la base activa.
@@ -67,7 +70,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Despliegue | Una imagen por monolito, para Kubernetes o ECS |
 | Concurrencia | Prefork: un maestro y N workers de un hilo |
 | Migraciones | SQL versionado, aplicado al arrancar con un advisory lock |
-| JSON | Parser propio, estricto y con límites |
+| JSON | Parser propio, estricto y con límites; acceso con JSON Pointer |
 | Variables de entorno | Sin prefijo (`PORT`, `WORKERS`, `DATABASE_URL`...); `BIND_ADDRESS` en vez de `HOST` |
 | Parámetros SQL | Builder `sql_params_t`, no arreglos `[...]`: gfortran pierde memoria con ellos |
 | Consultas | Query builder con operadores; lambdas `p => ...` en `.f90f` traducidas al compilar, no interpretadas en runtime, para no volver a meter texto |

@@ -4,7 +4,7 @@
 
 | Ruta | Responsabilidad |
 |---|---|
-| `src/core/` | Errores, texto, configuración y logs. No conoce HTTP |
+| `src/core/` | Errores, texto, JSON, configuración y logs. No conoce HTTP |
 | `src/http/` | Petición, respuesta, URLs, rutas, middleware, CORS y sondas. No conoce sockets |
 | `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
 | `src/data/` | PostgreSQL y query builder. `tendroforge_pg.c` es la frontera con libpq |
@@ -42,6 +42,15 @@ maestro cierra su copia del socket, pide a cada worker que termine y lo mata si 
 - Los parámetros se arman con `sql_params_t` y no con `[...]`: gfortran 13 y 14 pierden memoria con
   los constructores de arreglos de tipos con componentes allocatable. Medido con valgrind; afecta a
   todo el código del framework, no solo a la base.
+
+## JSON
+
+`tendroforge_json` es un parser de descenso recursivo con la profundidad limitada a 64, para que la
+recursión no se pueda desbordar con entrada hostil. El árbol se guarda en arreglos de enteros (tipo,
+primer hijo, hermano siguiente) y en un único texto con las cadenas ya decodificadas, que nunca ocupa
+más que el JSON original. Las claves duplicadas se detectan al cerrar cada objeto ordenando sus claves
+(merge sort, n log n): compararlas todas contra todas sería cuadrático, y 1 MB alcanza para unas 170 mil
+claves. El acceso es con JSON Pointer.
 
 ## Migraciones
 
@@ -106,7 +115,8 @@ src/greetings/
 - Un handler lento ocupa a su worker: con N workers, N peticiones lentas a la vez bloquean el resto,
   incluidas las sondas. Las consultas tienen tiempo máximo; el código Fortran del handler, no.
 - Los logs de varios procesos comparten stdout. Una línea de más de 4 KiB podría mezclarse con otra.
-- Hay escape de JSON, pero no lectura de JSON.
+- JSON: se lee a un árbol completo (no en streaming); el tamaño lo acota `MAX_BODY_BYTES`. Para
+  escribir, `json_string` y concatenación.
 - Sin archivos estáticos, compresión ni subida de archivos.
 - La política CORS es una por proceso: el middleware no recibe contexto. Basta mientras cada proceso
   sirva una sola app.
@@ -118,8 +128,8 @@ src/greetings/
 ## Etapas
 
 1. **Hecha:** base, HTTP y contenedor.
-2. **En curso.** Hecho: prefork, PostgreSQL (consultas parametrizadas, transacciones, timeouts),
-   migraciones al arrancar, query builder y `forge transpile`. Falta: lectura de JSON.
+2. **Hecha:** prefork, PostgreSQL (consultas parametrizadas, transacciones, timeouts), migraciones al
+   arrancar, query builder, `forge transpile` y lectura de JSON.
 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, login local y OAuth (liboauth2).
 4. Un CRUD completo a mano, como referencia para el generador.
 5. Generador: `new app` y `scaffold <tabla>` a partir del catálogo de PostgreSQL. Incluye contratos

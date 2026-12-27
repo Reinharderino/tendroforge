@@ -1,6 +1,6 @@
 !> Entrada HTTP del módulo: traduce peticiones al dominio y sus resultados a respuestas.
 module greetings_http
-  use tendroforge, only: app_t, error_t, html_escape, json_string, pair_list_t, request_t, response_t
+  use tendroforge, only: app_t, error_t, html_escape, json_string, json_t, pair_list_t, request_t, response_t
   use greetings_domain, only: greet
   implicit none
   private
@@ -18,6 +18,7 @@ contains
     call app%get('/', show_form)
     call app%post('/', submit_form)
     call app%get('/api/hello/{name}', show_greeting)
+    call app%post('/api/hello', create_greeting)
   end subroutine register_greetings
 
   subroutine show_form(request, response)
@@ -62,5 +63,27 @@ contains
       call response%json('{"message":'//json_string(greeting)//'}')
     end if
   end subroutine show_greeting
+
+  !> {"name": "Ana"} -> {"message": "Hola, Ana"}
+  subroutine create_greeting(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    type(json_t) :: body
+    type(error_t), allocatable :: error
+    character(len=:), allocatable :: name, greeting
+
+    call request%read_json(body, error)
+    if (.not. allocated(error)) call body%get_text('/name', name, error)
+    if (.not. allocated(error)) call greet(name, greeting, error)
+    if (.not. allocated(error)) then
+      call response%json('{"message":'//json_string(greeting)//'}')
+      return
+    end if
+    select case (error%code)
+    case ('json.content_type'); call response%problem(415, error%message)
+    case ('json.invalid', 'json.too_deep'); call response%problem(400, error%message)
+    case default; call response%problem(422, error%message)  ! falta el campo, otro tipo o regla de dominio
+    end select
+  end subroutine create_greeting
 
 end module greetings_http
