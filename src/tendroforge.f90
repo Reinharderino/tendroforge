@@ -10,6 +10,10 @@ module tendroforge
   use tendroforge_http, only: request_t, response_t
   use tendroforge_log, only: log_error, log_info
   use tendroforge_pairs, only: pair_list_t
+  use tendroforge_query, only: changes_t, column_t, condition_t, query_t, table_t, db_delete, db_fetch, db_insert, &
+                               db_update, ilike, is_not_null, is_null, like, operator(==), operator(/=), &
+                               operator(<), operator(<=), operator(>), operator(>=), operator(.and.), &
+                               operator(.or.), operator(.not.)
   use tendroforge_server, only: run_server
   use tendroforge_text, only: html_escape, json_string, to_text
   implicit none

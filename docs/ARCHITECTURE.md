@@ -7,7 +7,7 @@
 | `src/core/` | Errores, texto, configuración y logs. No conoce HTTP |
 | `src/http/` | Petición, respuesta, URLs, rutas, middleware, CORS y sondas. No conoce sockets |
 | `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
-| `src/data/` | PostgreSQL. `tendroforge_pg.c` es la frontera con libpq |
+| `src/data/` | PostgreSQL y query builder. `tendroforge_pg.c` es la frontera con libpq |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
 | `test/`, `scripts/` | Pruebas unitarias, de punta a punta y `check.sh` |
@@ -41,6 +41,16 @@ maestro cierra su copia del socket, pide a cada worker que termine y lo mata si 
 - Los parámetros se arman con `sql_params_t` y no con `[...]`: gfortran 13 y 14 pierden memoria con
   los constructores de arreglos de tipos con componentes allocatable. Medido con valgrind; afecta a
   todo el código del framework, no solo a la base.
+
+## Query builder
+
+`tendroforge_query` arma SQL con objetos: una tabla extiende `table_t` con sus columnas como componentes,
+y los operadores sobrecargados (`p%precio > minimo`) producen condiciones que llevan su propio fragmento
+SQL y sus valores. Cada valor queda como marca hasta el final, cuando se numeran `$1`, `$2`... en orden
+de aparición, que es el orden de los parámetros. Así una condición compuesta conserva la numeración.
+`forge transpile` (pendiente) traducirá la sintaxis `p => ...` de los `.f90f` a estas llamadas.
+
+La CI corre las pruebas del framework bajo valgrind y falla ante cualquier fuga.
 
 ## Una petición
 

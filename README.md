@@ -106,6 +106,26 @@ end subroutine buscar
 ```
 
 - Los valores van en `sql_params_t`, nunca concatenados en el SQL.
+- Para consultas de una tabla, prefiere el query builder: no deja texto donde concatenar.
+
+```fortran
+type, extends(table_t) :: productos_t       ! en la etapa 5 lo generará el scaffold
+  type(column_t) :: id, nombre, precio
+end type productos_t
+
+call q%from(p)
+call q%select(p%nombre, p%precio)
+call q%where(p%precio > minimo .and. ilike(p%nombre, '%'//busqueda//'%'))
+call q%order_by(p%precio, descending=.true.)
+call q%limit(20)
+call db_fetch(q, result, error)
+
+call cambios%set(p%precio, 1200.0_real64)
+call db_update(p, cambios, p%id == id, error)   ! la condición es obligatoria
+```
+
+  Operadores: `==`, `/=`, `<`, `<=`, `>`, `>=`, `.and.`, `.or.`, `.not.`, y `is_null`, `is_not_null`,
+  `like` e `ilike`. Los nombres de tablas y columnas se validan al definirlos y siempre se citan.
 - Transacciones con `db_begin`, `db_commit` y `db_rollback`. Si un handler deja una abierta, se revierte
   al terminar la petición y queda en el log. Si algo falló dentro, `db_commit` devuelve `db.rolled_back`.
 - Errores con código estable: `db.unique_violation`, `db.foreign_key_violation`, `db.not_null_violation`,

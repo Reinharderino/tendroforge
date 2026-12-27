@@ -38,7 +38,10 @@ module tendroforge_database
   contains
     generic :: add => add_text, add_int, add_int64, add_real, add_logical
     procedure :: add_null
+    procedure :: append
     procedure :: count => count_params
+    procedure :: value_at
+    procedure :: is_null_at
     procedure, private :: add_text, add_int, add_int64, add_real, add_logical
     procedure, private :: push
   end type sql_params_t
@@ -427,6 +430,38 @@ contains
     class(sql_params_t), intent(inout) :: self
     call self%push('', .true.)
   end subroutine add_null
+
+  !> Agrega al final los valores de `other`, en orden. Lo usa el query builder al combinar condiciones.
+  subroutine append(self, other)
+    class(sql_params_t), intent(inout) :: self
+    type(sql_params_t), intent(in) :: other
+    integer :: i
+
+    do i = 1, other%total
+      if (self%invalid == 0 .and. other%invalid == i) self%invalid = self%total + 1
+      call self%push(other%value_at(i), other%nulls(i) /= 0)
+    end do
+  end subroutine append
+
+  !> Valor del parámetro `$position` tal como se enviará; vacío si es NULL.
+  function value_at(self, position) result(value)
+    class(sql_params_t), intent(in) :: self
+    integer, intent(in) :: position
+    character(len=:), allocatable :: value
+    integer :: start, finish
+
+    if (position < 1 .or. position > self%total) error stop 'tendroforge: parámetro fuera de rango'
+    start = self%offsets(position) + 1
+    finish = start + index(self%buffer(start:self%used), c_null_char) - 2
+    value = self%buffer(start:finish)
+  end function value_at
+
+  logical function is_null_at(self, position)
+    class(sql_params_t), intent(in) :: self
+    integer, intent(in) :: position
+    if (position < 1 .or. position > self%total) error stop 'tendroforge: parámetro fuera de rango'
+    is_null_at = self%nulls(position) /= 0
+  end function is_null_at
 
   pure integer function count_params(self)
     class(sql_params_t), intent(in) :: self

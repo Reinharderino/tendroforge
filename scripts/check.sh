@@ -12,7 +12,10 @@ if [ -z "${DATABASE_URL:-}" ]; then
 fi
 
 FLAGS="-g -Wall -Wextra -Werror -fcheck=all"
-fpm test --flag "$FLAGS"
+# Bajo valgrind: gfortran tiene fugas conocidas con constructores de arreglos (ver docs/ARCHITECTURE.md),
+# y un compilador nuevo podría traer otras. Mejor que lo detecte la CI y no producción.
+fpm test --flag "$FLAGS" \
+  --runner "valgrind -q --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=1"
 cd examples/hola
 fpm test --flag "$FLAGS"
 rm -rf /tmp/tendroforge-check
