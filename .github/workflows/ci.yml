@@ -19,7 +19,7 @@ jobs:
       DATABASE_URL: postgresql://postgres:ci@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v5
-      - run: sudo apt-get update && sudo apt-get install -y gfortran libmicrohttpd-dev libpq-dev postgresql-client valgrind
+      - run: sudo apt-get update && sudo apt-get install -y gfortran libmicrohttpd-dev libpq-dev libargon2-dev libssl-dev postgresql-client valgrind
       - run: pipx install fpm==0.14.0
       - run: scripts/check.sh
       - run: docker build -t hola .

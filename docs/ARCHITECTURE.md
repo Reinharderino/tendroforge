@@ -8,6 +8,7 @@
 | `src/http/` | Petición, respuesta, URLs, rutas, middleware, CORS y sondas. No conoce sockets |
 | `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
 | `src/data/` | PostgreSQL y query builder. `tendroforge_pg.c` es la frontera con libpq |
+| `src/auth/` | Autenticación. `tendroforge_crypto.c` es la frontera con libargon2 y OpenSSL |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
 | `test/`, `scripts/` | Pruebas unitarias, de punta a punta y `check.sh` |
@@ -101,6 +102,8 @@ src/greetings/
   duplicadas, índices fuera de rango) abortan el proceso.
 - **Comprobación de arreglos en producción.** Se prefiere reiniciar a leer memoria ajena.
 - **Imagen Ubuntu 24.04.** Misma versión de compilador y librerías que la CI.
+- **Sin criptografía escrita a mano.** Argon2id lo calcula libargon2, y SHA-256 y la comparación en
+  tiempo constante, OpenSSL. El framework solo arma las llamadas y codifica en base64url.
 - **Valgrind en la CI.** gfortran 13 y 14 pierden memoria con constructores de arreglos de tipos con
   componentes allocatable; las pruebas corren bajo valgrind para que cualquier fuga, conocida o de un
   compilador nuevo, rompa la CI y no llegue a producción.

@@ -39,7 +39,7 @@ Abre <http://localhost:8080> o <http://localhost:8080/api/hello/Ana>.
 Sin Docker, en Ubuntu 24.04:
 
 ```sh
-sudo apt install gfortran libmicrohttpd-dev libpq-dev postgresql-client pipx valgrind
+sudo apt install gfortran libmicrohttpd-dev libpq-dev libargon2-dev libssl-dev postgresql-client pipx valgrind
 pipx install fpm==0.14.0
 cd examples/hola && fpm run
 ```

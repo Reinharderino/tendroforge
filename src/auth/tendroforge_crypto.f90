@@ -1,0 +1,190 @@
+!> Primitivas para autenticación: contraseñas con Argon2id, SHA-256, tokens aleatorios, comparación en
+!> tiempo constante y base64url. Los algoritmos los ponen libargon2 y OpenSSL; aquí no hay criptografía
+!> escrita a mano.
+module tendroforge_crypto
+  use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, c_signed_char
+  use tendroforge_error, only: error_t, fail
+  implicit none
+  private
+  public :: hash_password, verify_password, needs_rehash, sha256_hex, random_token, random_bytes, &
+            secure_equals, base64url_encode, base64url_decode
+
+  !> Parámetros de OWASP para Argon2id: 19 MiB, 2 pasadas, 1 carril (~50 ms por login). Con N workers
+  !> hasheando a la vez se usan hasta N x 19 MiB. Si se cambian, needs_rehash avisa en el siguiente login.
+  integer, parameter :: PASSES = 2, MEMORY_KIB = 19456, LANES = 1
+  character(len=*), parameter :: CURRENT_PREFIX = '$argon2id$v=19$m=19456,t=2,p=1$'
+  integer, parameter :: ENCODED_SIZE = 160, TOKEN_BYTES = 32
+  character(len=*), parameter :: BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+  character(len=*), parameter :: HEX = '0123456789abcdef'
+
+  interface
+    integer(c_int) function tendroforge_entropy(bytes, length) bind(C)
+      import :: c_int, c_signed_char
+      integer(c_signed_char), intent(out) :: bytes(*)
+      integer(c_int), value :: length
+    end function tendroforge_entropy
+    integer(c_int) function tendroforge_argon2_hash(password, password_length, passes, memory_kib, lanes, &
+                                                    encoded, encoded_size) bind(C)
+      import :: c_char, c_int
+      character(kind=c_char), intent(in) :: password(*)
+      integer(c_int), value :: password_length, passes, memory_kib, lanes, encoded_size
+      character(kind=c_char), intent(out) :: encoded(*)
+    end function tendroforge_argon2_hash
+    integer(c_int) function tendroforge_argon2_verify(encoded, password, password_length) bind(C)
+      import :: c_char, c_int
+      character(kind=c_char), intent(in) :: encoded(*), password(*)
+      integer(c_int), value :: password_length
+    end function tendroforge_argon2_verify
+    integer(c_int) function tendroforge_sha256(data, length, digest) bind(C)
+      import :: c_char, c_int, c_signed_char
+      character(kind=c_char), intent(in) :: data(*)
+      integer(c_int), value :: length
+      integer(c_signed_char), intent(out) :: digest(*)
+    end function tendroforge_sha256
+    integer(c_int) function tendroforge_secure_equals(a, b, length) bind(C)
+      import :: c_char, c_int
+      character(kind=c_char), intent(in) :: a(*), b(*)
+      integer(c_int), value :: length
+    end function tendroforge_secure_equals
+  end interface
+
+contains
+
+  subroutine hash_password(password, encoded, error)
+    character(len=*), intent(in) :: password
+    character(len=:), allocatable, intent(out) :: encoded
+    type(error_t), allocatable, intent(out) :: error
+    character(len=ENCODED_SIZE) :: buffer
+
+    encoded = ''
+    buffer = ''
+    if (tendroforge_argon2_hash(password, len(password, c_int), PASSES, MEMORY_KIB, LANES, buffer, &
+                                ENCODED_SIZE) == 0) then
+      call fail(error, 'crypto.hash_failed', 'No se pudo calcular el hash de la contraseña')
+      return
+    end if
+    encoded = buffer(:index(buffer, c_null_char) - 1)
+  end subroutine hash_password
+
+  logical function verify_password(password, encoded)
+    character(len=*), intent(in) :: password, encoded
+    verify_password = .false.
+    if (index(encoded, '$argon2id$') /= 1) return
+    verify_password = tendroforge_argon2_verify(encoded//c_null_char, password, len(password, c_int)) /= 0
+  end function verify_password
+
+  !> Verdadero si el hash usa otros parámetros: conviene rehacerlo ahora que se conoce la contraseña.
+  pure logical function needs_rehash(encoded)
+    character(len=*), intent(in) :: encoded
+    needs_rehash = index(encoded, CURRENT_PREFIX) /= 1
+  end function needs_rehash
+
+  function sha256_hex(data) result(digest_hex)
+    character(len=*), intent(in) :: data
+    character(len=64) :: digest_hex
+    integer(c_signed_char) :: digest(32)
+    integer :: i, byte
+
+    if (tendroforge_sha256(data, len(data, c_int), digest) == 0) error stop 'tendroforge: SHA-256 falló'
+    do i = 1, 32
+      byte = iand(int(digest(i)), 255)
+      digest_hex(2*i - 1:2*i) = HEX(byte/16 + 1:byte/16 + 1)//HEX(mod(byte, 16) + 1:mod(byte, 16) + 1)
+    end do
+  end function sha256_hex
+
+  function random_bytes(count) result(bytes)
+    integer, intent(in) :: count
+    character(len=count) :: bytes
+    integer(c_signed_char) :: raw(count)
+    integer :: i
+
+    if (tendroforge_entropy(raw, int(count, c_int)) == 0) error stop 'tendroforge: sin aleatoriedad del sistema'
+    do i = 1, count
+      bytes(i:i) = char(iand(int(raw(i)), 255))
+    end do
+  end function random_bytes
+
+  !> 256 bits aleatorios en base64url: para sesiones, CSRF, state y nonce.
+  function random_token() result(token)
+    character(len=:), allocatable :: token
+    token = base64url_encode(random_bytes(TOKEN_BYTES))
+  end function random_token
+
+  !> Compara secretos sin revelar por el tiempo cuántos caracteres coinciden.
+  logical function secure_equals(a, b)
+    character(len=*), intent(in) :: a, b
+    secure_equals = .false.
+    if (len(a) /= len(b)) return
+    if (len(a) == 0) then
+      secure_equals = .true.
+      return
+    end if
+    secure_equals = tendroforge_secure_equals(a, b, len(a, c_int)) /= 0
+  end function secure_equals
+
+  !> RFC 4648, sección 5, sin relleno.
+  function base64url_encode(data) result(text)
+    character(len=*), intent(in) :: data
+    character(len=:), allocatable :: text
+    integer :: i, used, group, remaining
+
+    allocate (character(len=(4*len(data) + 2)/3) :: text)
+    used = 0
+    do i = 1, len(data), 3
+      remaining = min(3, len(data) - i + 1)
+      group = ishft(ichar(data(i:i)), 16)
+      if (remaining > 1) group = ior(group, ishft(ichar(data(i + 1:i + 1)), 8))
+      if (remaining > 2) group = ior(group, ichar(data(i + 2:i + 2)))
+      call put(ishft(group, -18))
+      call put(iand(ishft(group, -12), 63))
+      if (remaining > 1) call put(iand(ishft(group, -6), 63))
+      if (remaining > 2) call put(iand(group, 63))
+    end do
+    text = text(:used)
+
+  contains
+
+    subroutine put(value)
+      integer, intent(in) :: value
+      used = used + 1
+      text(used:used) = BASE64URL(value + 1:value + 1)
+    end subroutine put
+
+  end function base64url_encode
+
+  !> Acepta el relleno `=` final (algunos emisores lo ponen); rechaza el alfabeto estándar.
+  subroutine base64url_decode(text, data, error)
+    character(len=*), intent(in) :: text
+    character(len=:), allocatable, intent(out) :: data
+    type(error_t), allocatable, intent(out) :: error
+    integer :: length, i, value, bits, accumulator, used
+
+    data = ''
+    length = len(text)
+    do while (length > 0)
+      if (text(length:length) /= '=') exit
+      length = length - 1
+    end do
+    if (mod(length, 4) == 1 .or. verify(text(:length), BASE64URL) /= 0) then
+      call fail(error, 'crypto.base64url', 'base64url inválido')
+      return
+    end if
+    deallocate (data)
+    allocate (character(len=3*length/4) :: data)
+    used = 0
+    bits = 0
+    accumulator = 0
+    do i = 1, length
+      value = index(BASE64URL, text(i:i)) - 1
+      accumulator = ior(ishft(iand(accumulator, 65535), 6), value)
+      bits = bits + 6
+      if (bits >= 8) then
+        bits = bits - 8
+        used = used + 1
+        data(used:used) = char(iand(ishft(accumulator, -bits), 255))
+      end if
+    end do
+    data = data(:used)
+  end subroutine base64url_decode
+
+end module tendroforge_crypto
