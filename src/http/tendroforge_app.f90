@@ -6,7 +6,10 @@ module tendroforge_app
   use tendroforge_url, only: parse_form, percent_decode
   implicit none
   private
-  public :: app_t, next_t, handler_i, middleware_i
+  public :: app_t, next_t, handler_i, middleware_i, AUTHENTICATED
+
+  !> Como `permission=`: basta con haber iniciado sesión.
+  character(len=*), parameter :: AUTHENTICATED = '*'
 
   !> Respuesta a `OPTIONS *`: los métodos que el framework sabe enrutar.
   character(len=*), parameter :: ALL_METHODS = 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS'
@@ -14,6 +17,7 @@ module tendroforge_app
   type :: route_t
     character(len=:), allocatable :: method
     type(string_t), allocatable :: segments(:)
+    character(len=:), allocatable :: permission  !< '' pública, AUTHENTICATED o el nombre de un permiso
     procedure(handler_i), pointer, nopass :: handler => null()
   end type route_t
 
@@ -63,39 +67,44 @@ module tendroforge_app
 
 contains
 
-  subroutine app_get(self, pattern, handler)
+  subroutine app_get(self, pattern, handler, permission)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: pattern
     procedure(handler_i) :: handler
-    call self%add_route('GET', pattern, handler)
+    character(len=*), intent(in), optional :: permission
+    call self%add_route('GET', pattern, handler, permission)
   end subroutine app_get
 
-  subroutine app_post(self, pattern, handler)
+  subroutine app_post(self, pattern, handler, permission)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: pattern
     procedure(handler_i) :: handler
-    call self%add_route('POST', pattern, handler)
+    character(len=*), intent(in), optional :: permission
+    call self%add_route('POST', pattern, handler, permission)
   end subroutine app_post
 
-  subroutine app_put(self, pattern, handler)
+  subroutine app_put(self, pattern, handler, permission)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: pattern
     procedure(handler_i) :: handler
-    call self%add_route('PUT', pattern, handler)
+    character(len=*), intent(in), optional :: permission
+    call self%add_route('PUT', pattern, handler, permission)
   end subroutine app_put
 
-  subroutine app_patch(self, pattern, handler)
+  subroutine app_patch(self, pattern, handler, permission)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: pattern
     procedure(handler_i) :: handler
-    call self%add_route('PATCH', pattern, handler)
+    character(len=*), intent(in), optional :: permission
+    call self%add_route('PATCH', pattern, handler, permission)
   end subroutine app_patch
 
-  subroutine app_delete(self, pattern, handler)
+  subroutine app_delete(self, pattern, handler, permission)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: pattern
     procedure(handler_i) :: handler
-    call self%add_route('DELETE', pattern, handler)
+    character(len=*), intent(in), optional :: permission
+    call self%add_route('DELETE', pattern, handler, permission)
   end subroutine app_delete
 
   !> El primero registrado es el más externo.
@@ -109,10 +118,11 @@ contains
     self%middleware = [self%middleware, entry]
   end subroutine app_use
 
-  subroutine add_route(self, method, pattern, handler)
+  subroutine add_route(self, method, pattern, handler, permission)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: method, pattern
     procedure(handler_i) :: handler
+    character(len=*), intent(in), optional :: permission
     type(route_t), allocatable :: grown(:)
     type(route_t) :: route
     integer :: i
@@ -122,6 +132,11 @@ contains
     route%method = method
     route%segments = split_path(pattern)
     route%handler => handler
+    route%permission = ''
+    if (present(permission)) then
+      if (len(permission) == 0 .or. index(permission, ' ') > 0) error stop 'tendroforge: permiso de ruta inválido'
+      route%permission = permission
+    end if
 
     if (.not. allocated(self%routes)) allocate (self%routes(0))
     do i = 1, size(self%routes)
@@ -228,6 +243,7 @@ contains
 
     if (best > 0) then
       request%params = bind_params(self%routes(best)%segments, segments)
+      if (.not. is_allowed(self%routes(best)%permission, request, response)) return
       call self%routes(best)%handler(request, response)
     else if (len(allowed) > 0 .and. method == 'OPTIONS') then
       call reply_options(response, allowed)
@@ -280,6 +296,25 @@ contains
       start = i + 1
     end do
   end function split_path
+
+  !> 401 sin sesión, 403 sin el permiso. Sin use_sessions nadie tiene sesión: falla cerrado.
+  logical function is_allowed(permission, request, response)
+    character(len=*), intent(in) :: permission
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+
+    is_allowed = len(permission) == 0
+    if (is_allowed) return
+    if (request%user_id <= 0) then
+      call response%problem(401, 'Hace falta iniciar sesión')
+      return
+    end if
+    is_allowed = permission == AUTHENTICATED
+    if (.not. is_allowed .and. allocated(request%permissions)) then
+      is_allowed = index(request%permissions, ' '//permission//' ') > 0
+    end if
+    if (.not. is_allowed) call response%problem(403, 'No tienes permiso para esto')
+  end function is_allowed
 
   pure logical function is_param(segment)
     type(string_t), intent(in) :: segment

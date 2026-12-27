@@ -127,6 +127,20 @@ has_permission(request, 'productos.editar')
 csrf_token(request)        ! para el campo _csrf de los formularios o la cabecera X-CSRF-Token
 ```
 
+Permisos en la ruta: el router responde 401 sin sesión y 403 sin el permiso, antes del handler.
+
+```fortran
+call app%get('/productos', listar, permission='productos.ver')
+call app%delete('/productos/{id}', borrar, permission='productos.borrar')
+call app%get('/perfil', perfil, permission=AUTHENTICATED)   ! basta con haber iniciado sesión
+
+call define_role('editor', error)                    ! idempotentes: sirven para sembrar al arrancar
+call grant_permission('editor', 'productos.borrar', error)
+call assign_role(user_id, 'editor', error)           ! vale desde la siguiente petición
+```
+
+Para reglas finas (solo el dueño, por ejemplo), el handler combina `has_permission` con sus datos.
+
 - Contraseñas con Argon2id (parámetros de OWASP), de al menos 12 caracteres. Si cambian los parámetros,
   el hash se rehace en el siguiente login.
 - La sesión es un token de 256 bits en la cookie `__Host-tf_session` (HttpOnly, Secure, SameSite=Lax);

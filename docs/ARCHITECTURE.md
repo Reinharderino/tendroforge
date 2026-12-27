@@ -59,7 +59,9 @@ claves. El acceso es con JSON Pointer.
 de la cookie con una sola consulta (sesión vigente, usuario habilitado y permisos de sus roles) y fija
 `request%user_id`, `request%csrf_token` y `request%permissions`. `last_seen_at` se actualiza como mucho
 una vez por minuto, para no escribir en cada petición. Después aplica CSRF y `Origin` a los métodos que
-escriben. `request%client_ip` sale del socket, o de `FORWARDED_IP_HEADER` si hay un proxy de confianza.
+escriben. Cada ruta puede declarar `permission=`; el router lo comprueba después del middleware y antes
+del handler (401 sin sesión, 403 sin permiso). Sin `use_sessions` nadie tiene sesión, así que una ruta
+protegida falla cerrada. `request%client_ip` sale del socket, o de `FORWARDED_IP_HEADER` si hay un proxy de confianza.
 
 ## Migraciones
 

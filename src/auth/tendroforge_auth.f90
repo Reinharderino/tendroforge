@@ -32,14 +32,17 @@ module tendroforge_auth
   implicit none
   private
   public :: use_sessions, create_user, login, logout, revoke_sessions, current_user_id, csrf_token, &
-            has_permission, SESSION_COOKIE, MIN_PASSWORD_LENGTH
+            has_permission, define_role, grant_permission, assign_role, remove_role, SESSION_COOKIE, &
+            MIN_PASSWORD_LENGTH
 
   character(len=*), parameter :: SESSION_COOKIE = '__Host-tf_session'
   integer, parameter :: MIN_PASSWORD_LENGTH = 12        !< caracteres, no bytes (NIST 800-63B)
   integer, parameter :: MAX_PASSWORD_BYTES = 1024
   integer, parameter :: EMAIL_FAILURE_LIMIT = 5, IP_FAILURE_LIMIT = 20
   integer, parameter :: FAILURE_WINDOW_S = 900, LOCK_S = 900
-  integer, parameter :: TOUCH_AFTER_S = 60              !< last_seen_at se actualiza como mucho una vez por minuto
+  integer, parameter :: TOUCH_AFTER_S = 60
+  integer, parameter :: MAX_NAME = 100
+  character(len=*), parameter :: NAME_CHARACTERS = 'abcdefghijklmnopqrstuvwxyz0123456789._:-'              !< last_seen_at se actualiza como mucho una vez por minuto
 
   ! Configuración del proceso, fijada por use_sessions. El middleware no recibe contexto.
   integer, save :: idle_timeout_s = 3600, max_age_s = 43200
@@ -158,6 +161,80 @@ contains
     end do
     is_email = index(email(at + 1:len_trim(email)), '.') > 0
   end function is_email
+
+  ! ---- Roles y permisos ----
+  ! Los permisos son nombres libres que la app define en sus rutas (`productos.editar`); un rol los
+  ! agrupa y se asigna a usuarios. Todo es idempotente: sirve para sembrar roles al arrancar.
+
+  subroutine define_role(role, error)
+    character(len=*), intent(in) :: role
+    type(error_t), allocatable, intent(out) :: error
+    type(sql_params_t) :: params
+    if (.not. is_name(role, error)) return
+    call params%add(role)
+    call db_execute('INSERT INTO tf_roles (name) VALUES ($1) ON CONFLICT (name) DO NOTHING', params, error)
+  end subroutine define_role
+
+  subroutine grant_permission(role, permission, error)
+    character(len=*), intent(in) :: role, permission
+    type(error_t), allocatable, intent(out) :: error
+    type(sql_params_t) :: params
+    integer :: affected
+
+    if (.not. is_name(role, error)) return
+    if (.not. is_name(permission, error)) return
+    call params%add(role)
+    call params%add(permission)
+    call db_execute('INSERT INTO tf_role_permissions (role_id, permission) SELECT id, $2 FROM tf_roles '// &
+                    'WHERE name = $1 ON CONFLICT DO NOTHING', params, error, affected)
+    if (.not. allocated(error)) call require_role(role, error)
+  end subroutine grant_permission
+
+  !> Vale desde la siguiente petición del usuario: los permisos se leen con la sesión.
+  subroutine assign_role(user_id, role, error)
+    integer(int64), intent(in) :: user_id
+    character(len=*), intent(in) :: role
+    type(error_t), allocatable, intent(out) :: error
+    type(sql_params_t) :: params
+
+    if (.not. is_name(role, error)) return
+    call require_role(role, error)
+    if (allocated(error)) return
+    call params%add(user_id)
+    call params%add(role)
+    call db_execute('INSERT INTO tf_user_roles (user_id, role_id) SELECT $1, id FROM tf_roles WHERE name = $2 '// &
+                    'ON CONFLICT DO NOTHING', params, error)
+  end subroutine assign_role
+
+  subroutine remove_role(user_id, role, error)
+    integer(int64), intent(in) :: user_id
+    character(len=*), intent(in) :: role
+    type(error_t), allocatable, intent(out) :: error
+    type(sql_params_t) :: params
+    call params%add(user_id)
+    call params%add(role)
+    call db_execute('DELETE FROM tf_user_roles WHERE user_id = $1 AND role_id = '// &
+                    '(SELECT id FROM tf_roles WHERE name = $2)', params, error)
+  end subroutine remove_role
+
+  subroutine require_role(role, error)
+    character(len=*), intent(in) :: role
+    type(error_t), allocatable, intent(out) :: error
+    type(sql_params_t) :: params
+    type(result_t) :: result
+    call params%add(role)
+    call db_query('SELECT count(*) AS n FROM tf_roles WHERE name = $1', params, result, error)
+    if (allocated(error)) return
+    if (result%as_int(1, 'n') == 0) call fail(error, 'auth.unknown_role', 'No existe el rol "'//role//'"')
+  end subroutine require_role
+
+  !> Minúsculas, dígitos y . _ : - : sin espacios, que separan los permisos de una sesión.
+  logical function is_name(name, error)
+    character(len=*), intent(in) :: name
+    type(error_t), allocatable, intent(out) :: error
+    is_name = len(name) > 0 .and. len(name) <= MAX_NAME .and. verify(name, NAME_CHARACTERS) == 0
+    if (.not. is_name) call fail(error, 'auth.invalid_name', 'Nombre de rol o permiso inválido: "'//name//'"')
+  end function is_name
 
   ! ---- Login ----
 
