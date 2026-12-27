@@ -1,7 +1,8 @@
 !> Punto de entrada: `use tendroforge` da acceso a toda la API pública.
 module tendroforge
   use tendroforge_app, only: app_t, handler_i, middleware_i, next_t, AUTHENTICATED
-  use tendroforge_auth, only: assign_role, create_user, csrf_token, current_user_id, define_role, grant_permission, &
+  use tendroforge_auth, only: assign_role, change_password, create_user, csrf_token, current_user_id, define_role, &
+                              grant_permission, &
                               has_permission, login, logout, remove_role, revoke_sessions, use_sessions, &
                               MIN_PASSWORD_LENGTH, SESSION_COOKIE
   use tendroforge_config, only: config_t, load_config

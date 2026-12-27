@@ -437,6 +437,8 @@ def test_auth():
     provider.email, provider.verified = "ana@example.com", False
     provider.codes.clear()
     check("proveedor desconocido es 404", server.request("GET", "/auth/oidc/otro/login")[0].status == 404)
+
+    test_login_pages(server, ana)
     server.stop()
 
     proxied = Server(DATABASE_URL=isolated_database("tf_e2e_proxy"), FORWARDED_IP_HEADER="X-Real-IP")
@@ -449,6 +451,64 @@ def test_auth():
     check("otra IP sigue pudiendo intentar",
           proxied.request("POST", "/api/session", late, {**JSON, "X-Real-IP": "198.51.100.10"})[0].status == 401)
     proxied.stop()
+
+
+def csrf_in(html):
+    import re
+    found = re.search(rb'name="_csrf" value="([A-Za-z0-9_-]{43})"', html)
+    return found.group(1).decode() if found else ""
+
+
+def test_login_pages(server, ana):
+    password = "una contraseña larga de verdad"
+    r, body = server.request("GET", "/entrar")
+    check("pagina de login", r.status == 200 and b'type="password"' in body and b"<form" in body)
+    r, _ = server.request("GET", "/panel")
+    check("el panel sin sesion manda al login", r.status == 303 and r.getheader("Location") == "/entrar")
+    form = urllib.parse.urlencode({"email": "ana@example.com", "password": "equivocada pero larga"})
+    r, body = server.request("POST", "/entrar", form, FORM)
+    check("login HTML fallido muestra el error", r.status == 401 and b'role="alert"' in body
+          and b'value="ana@example.com"' in body, body)
+    form = urllib.parse.urlencode({"email": "<script>@x.com", "password": "x"})
+    r, body = server.request("POST", "/entrar", form, FORM)
+    check("el email devuelto va escapado", b"<script>" not in body and b"&lt;script&gt;" in body)
+    form = urllib.parse.urlencode({"email": "ana@example.com", "password": password})
+    r, _ = server.request("POST", "/entrar", form, FORM)
+    cookie = cookie_of(r)
+    check("login HTML abre la sesion y va al panel", r.status == 303 and r.getheader("Location") == "/panel"
+          and cookie is not None)
+    r, body = server.request("GET", "/panel", headers={"Cookie": cookie})
+    csrf = csrf_in(body)
+    check("el panel muestra la cuenta y trae el token CSRF", r.status == 200 and b"ana@example.com" in body
+          and len(csrf) == 43, body[:300])
+    r, _ = server.request("GET", "/entrar", headers={"Cookie": cookie})
+    check("con sesion, /entrar va al panel", r.status == 303 and r.getheader("Location") == "/panel")
+
+    new = "otra contraseña también larga"
+    change = {"actual": password, "nueva": new, "repetida": new}
+    r, _ = server.request("POST", "/panel/clave", urllib.parse.urlencode(change), {**FORM, "Cookie": cookie})
+    check("cambiar la clave sin token CSRF es 403", r.status == 403)
+    r, body = server.request("POST", "/panel/clave", urllib.parse.urlencode({**change, "repetida": "distinta pero larga",
+                             "_csrf": csrf}), {**FORM, "Cookie": cookie})
+    check("las nuevas deben coincidir", r.status == 422)
+    r, _ = server.request("POST", "/panel/clave", urllib.parse.urlencode({**change, "_csrf": csrf}),
+                          {**FORM, "Cookie": cookie})
+    renewed = cookie_of(r)
+    check("cambia la clave y renueva la sesion", r.status == 303 and renewed is not None and renewed != cookie
+          and r.getheader("Location") == "/panel?clave=cambiada")
+    r, body = server.request("GET", "/panel?clave=cambiada", headers={"Cookie": renewed or ""})
+    check("el panel confirma el cambio", r.status == 200 and "Contraseña cambiada".encode() in body)
+    check("la sesion anterior quedo cerrada", server.request("GET", "/panel", headers={"Cookie": cookie})[0].status == 303)
+    old = urllib.parse.urlencode({"email": "ana@example.com", "password": password})
+    check("la clave vieja ya no entra", server.request("POST", "/entrar", old, FORM)[0].status == 401)
+
+    r, body = server.request("GET", "/panel", headers={"Cookie": renewed or ""})
+    csrf = csrf_in(body)
+    r, _ = server.request("POST", "/salir", "", {**FORM, "Cookie": renewed or ""})
+    check("salir sin token CSRF es 403", r.status == 403)
+    r, _ = server.request("POST", "/salir", urllib.parse.urlencode({"_csrf": csrf}), {**FORM, "Cookie": renewed or ""})
+    check("salir cierra la sesion y vuelve al login", r.status == 303 and r.getheader("Location") == "/entrar")
+    check("tras salir el panel pide entrar", server.request("GET", "/panel", headers={"Cookie": renewed or ""})[0].status == 303)
 
 
 def test_startup_errors():

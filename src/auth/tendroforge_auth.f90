@@ -32,7 +32,8 @@ module tendroforge_auth
   implicit none
   private
   public :: use_sessions, create_user, login, logout, revoke_sessions, current_user_id, csrf_token, &
-            has_permission, define_role, grant_permission, assign_role, remove_role, start_session, SESSION_COOKIE, &
+            has_permission, define_role, grant_permission, assign_role, remove_role, start_session, change_password, &
+            SESSION_COOKIE, &
             MIN_PASSWORD_LENGTH
 
   character(len=*), parameter :: SESSION_COOKIE = '__Host-tf_session'
@@ -296,6 +297,56 @@ contains
     end if
     call start_session(request, response, user_id, error)
   end subroutine login
+
+  !> Cambia la contraseña de quien tiene la sesión. Exige la actual (una sesión robada no basta), cierra
+  !> todas las sesiones del usuario y abre una nueva para este navegador. Errores: auth.not_signed_in,
+  !> auth.invalid_credentials (la actual no coincide), auth.throttled, auth.weak_password o db.*.
+  subroutine change_password(request, response, current_password, new_password, error)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    character(len=*), intent(in) :: current_password, new_password
+    type(error_t), allocatable, intent(out) :: error
+    type(sql_params_t) :: params, update
+    type(result_t) :: account
+    character(len=:), allocatable :: encoded, key
+
+    if (request%user_id <= 0) then
+      call fail(error, 'auth.not_signed_in', 'Hace falta iniciar sesión')
+      return
+    end if
+    key = 'user:'//to_text(int(request%user_id))
+    if (is_throttled(key, key, error)) then
+      if (.not. allocated(error)) call fail(error, 'auth.throttled', 'Demasiados intentos; espera unos minutos')
+      return
+    end if
+    call params%add(request%user_id)
+    call db_query('SELECT password_hash FROM tf_users WHERE id = $1', params, account, error)
+    if (allocated(error)) return
+    if (account%rows() /= 1) then
+      call fail(error, 'auth.not_signed_in', 'Hace falta iniciar sesión')
+      return
+    end if
+    if (account%is_null(1, 'password_hash')) then
+      call fail(error, 'auth.invalid_credentials', 'Esta cuenta entra con un proveedor externo')
+      return
+    end if
+    if (.not. verify_password(current_password, account%as_text(1, 'password_hash'))) then
+      call record_failure(key, EMAIL_FAILURE_LIMIT)
+      call fail(error, 'auth.invalid_credentials', 'La contraseña actual no es correcta')
+      return
+    end if
+    call check_password(new_password, error)
+    if (allocated(error)) return
+    call hash_password(new_password, encoded, error)
+    if (allocated(error)) return
+    call update%add(encoded)
+    call update%add(request%user_id)
+    call db_execute('UPDATE tf_users SET password_hash = $1 WHERE id = $2', update, error)
+    if (allocated(error)) return
+    call clear_failures(key)
+    call revoke_sessions(request%user_id, error)
+    if (.not. allocated(error)) call start_session(request, response, request%user_id, error)
+  end subroutine change_password
 
   !> Crea una sesión nueva y borra la que traía la petición: el token cambia en cada login. La usa login
   !> y también el login con OIDC, una vez que el proveedor confirmó la identidad.

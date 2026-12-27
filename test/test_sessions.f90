@@ -3,8 +3,8 @@ program test_sessions
   use, intrinsic :: iso_fortran_env, only: int64
   use checks, only: check, check_text, finish
   use tendroforge_app, only: app_t
-  use tendroforge_auth, only: create_user, csrf_token, current_user_id, login, logout, use_sessions, &
-                              SESSION_COOKIE
+  use tendroforge_auth, only: change_password, create_user, csrf_token, current_user_id, login, logout, &
+                              use_sessions, SESSION_COOKIE
   use tendroforge_config, only: config_t, load_config
   use tendroforge_crypto, only: sha256_hex
   use tendroforge_database, only: db_execute, db_query, result_t, sql_params_t, use_database
@@ -50,6 +50,7 @@ program test_sessions
   call test_expiry_and_disabled()
   call test_throttling()
   call test_rehash()
+  call test_change_password()
   deallocate (last_csrf)  ! gfortran no libera los allocatable del programa principal al terminar
   call finish()
 
@@ -325,5 +326,41 @@ contains
     call check('y lo rehace con los actuales', count_of("select count(*) as n from tf_users where id = "// &
                to_text(int(ana))//" and password_hash like '$argon2id$v=19$m=19456,t=2,p=1$%'") == 1)
   end subroutine test_rehash
+
+  subroutine test_change_password()
+    type(response_t) :: response
+    type(error_t), allocatable :: error
+    type(request_t) :: request
+    character(len=:), allocatable :: first, other, renewed
+    character(len=*), parameter :: NEW = 'la nueva contraseña también larga'
+
+    call sign_in(EMAIL, OLD_PASSWORD, response, error)
+    first = session_from(response)
+    call sign_in(EMAIL, OLD_PASSWORD, response, error)
+    other = session_from(response)
+
+    request = new_request('POST', '/clave')
+    call change_password(request, response, OLD_PASSWORD, NEW, error)
+    call check('sin sesion no se puede cambiar', failed_with(error, 'auth.not_signed_in'))
+
+    request%user_id = ana
+    call request%add_header('Cookie', SESSION_COOKIE//'='//first)
+    call change_password(request, response, 'no es la actual pero es larga', NEW, error)
+    call check('exige la contrasena actual', failed_with(error, 'auth.invalid_credentials'))
+    call change_password(request, response, OLD_PASSWORD, 'corta', error)
+    call check('la nueva tambien debe ser larga', failed_with(error, 'auth.weak_password'))
+    call change_password(request, response, OLD_PASSWORD, NEW, error)
+    call check('cambia la contrasena', .not. allocated(error))
+    renewed = session_from(response)
+    call check('abre una sesion nueva para este navegador', len(renewed) == 43 .and. renewed /= first)
+    call send('GET', '/yo', other, response)
+    call check_text('cierra las demas sesiones', response%body, '0')
+    call send('GET', '/yo', renewed, response)
+    call check_text('la sesion nueva vale', response%body, to_text(int(ana)))
+    call sign_in(EMAIL, OLD_PASSWORD, response, error)
+    call check('la vieja ya no entra', failed_with(error, 'auth.invalid_credentials'))
+    call sign_in(EMAIL, NEW, response, error)
+    call check('la nueva entra', .not. allocated(error))
+  end subroutine test_change_password
 
 end program test_sessions
