@@ -253,6 +253,9 @@ def test_database():
     if "DATABASE_URL" in os.environ:
         up = Server()
         check("con base, ready responde 200", up.request("GET", "/health/ready")[0].status == 200)
+        check("sin ALLOW_SIGNUP no hay registro abierto", up.request(
+            "POST", "/api/users", '{"email":"x@example.com","password":"una contraseña larga"}',
+            {"Content-Type": "application/json"})[0].status == 404)
         up.stop()
 
 
@@ -371,7 +374,8 @@ def test_auth():
     provider = FakeProvider("hola", "secreto-de-prueba")
     server = Server(DATABASE_URL=isolated_database("tf_e2e_auth"), OIDC_PROVIDERS="fake",
                     OIDC_FAKE_ISSUER=provider.issuer, OIDC_FAKE_CLIENT_ID="hola",
-                    OIDC_FAKE_CLIENT_SECRET="secreto-de-prueba", PUBLIC_URL="http://127.0.0.1:{port}")
+                    OIDC_FAKE_CLIENT_SECRET="secreto-de-prueba", PUBLIC_URL="http://127.0.0.1:{port}",
+                    ALLOW_SIGNUP="true")
     JSON = {"Content-Type": "application/json"}
     account = json.dumps({"email": "ana@example.com", "password": "una contraseña larga de verdad"})
     r, body = server.request("POST", "/api/users", account, JSON)
