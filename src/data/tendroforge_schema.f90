@@ -18,7 +18,7 @@ module tendroforge_schema
 contains
 
   pure integer function framework_migration_count()
-    framework_migration_count = 1
+    framework_migration_count = 2
   end function framework_migration_count
 
   subroutine framework_migration(position, version, name, script)
@@ -80,6 +80,20 @@ contains
         '  PRIMARY KEY (provider, subject)'//NL// &
         ');'//NL// &
         'CREATE INDEX tf_identities_user ON tf_identities (user_id);'//NL
+    case (2)
+      version = 2
+      name = '0002_oidc_states'
+      script = &
+        '-- Un login OIDC en curso: el state se guarda hasheado, vale una vez y vence en minutos.'//NL// &
+        'CREATE TABLE tf_oidc_states ('//NL// &
+        '  state_hash text PRIMARY KEY,'//NL// &
+        '  provider text NOT NULL,'//NL// &
+        '  nonce text NOT NULL,'//NL// &
+        '  code_verifier text NOT NULL,'//NL// &
+        '  return_to text NOT NULL,'//NL// &
+        '  expires_at timestamptz NOT NULL'//NL// &
+        ');'//NL// &
+        'CREATE INDEX tf_oidc_states_expires ON tf_oidc_states (expires_at);'//NL
     case default
       error stop 'tendroforge: migración del framework inexistente'
     end select

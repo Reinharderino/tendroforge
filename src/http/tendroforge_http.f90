@@ -50,6 +50,7 @@ module tendroforge_http
     procedure :: add_header => response_add_header
     procedure :: set_cookie
     procedure :: clear_cookie
+    procedure :: redirect
     procedure, private :: write_body
   end type response_t
 
@@ -218,6 +219,16 @@ contains
     call self%add_header('Set-Cookie', name//'='//value//'; Path=/; Max-Age='//to_text(max_age_s)// &
                          '; Secure; HttpOnly; SameSite=Lax')
   end subroutine set_cookie
+
+  !> 303 See Other: el navegador sigue con un GET a `location`.
+  subroutine redirect(self, location)
+    class(response_t), intent(inout) :: self
+    character(len=*), intent(in) :: location
+    self%status = 303
+    self%content_type = ''
+    self%body = ''
+    call self%add_header('Location', location)
+  end subroutine redirect
 
   subroutine clear_cookie(self, name)
     class(response_t), intent(inout) :: self

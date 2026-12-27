@@ -6,7 +6,7 @@ description = "Framework web para monolitos modulares en Fortran"
 auto-executables = false
 auto-tests = true
 auto-examples = false
-link = ["microhttpd", "pq", "argon2", "crypto"]
+link = ["microhttpd", "pq", "argon2", "crypto", "curl"]
 
 [install]
 library = false

@@ -3,7 +3,7 @@ ARG BASE_IMAGE=ubuntu:24.04
 
 FROM ${BASE_IMAGE} AS build
 RUN apt-get update \
- && apt-get install -y --no-install-recommends gcc gfortran git libc6-dev libmicrohttpd-dev libpq-dev libargon2-dev libssl-dev \
+ && apt-get install -y --no-install-recommends gcc gfortran git libc6-dev libmicrohttpd-dev libpq-dev libargon2-dev libssl-dev libcurl4-openssl-dev \
  && rm -rf /var/lib/apt/lists/*
 
 # fpm se compila desde su fuente única: así la imagen sirve en amd64 y arm64 (Graviton, Apple).
@@ -23,7 +23,7 @@ RUN fpm install --prefix /out --flag "-O2 -g -fcheck=bounds -fstack-protector-st
 
 FROM ${BASE_IMAGE}
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libgfortran5 libmicrohttpd12t64 libpq5 libargon2-1 libssl3t64 \
+ && apt-get install -y --no-install-recommends libgfortran5 libmicrohttpd12t64 libpq5 libargon2-1 libssl3t64 libcurl4t64 ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/bin/app /usr/local/bin/app
 # MIGRATIONS_DIR vale "migrations" por defecto, relativo a este directorio.

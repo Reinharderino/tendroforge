@@ -4,7 +4,7 @@ module tendroforge_url
   use tendroforge_text, only: is_valid_utf8
   implicit none
   private
-  public :: percent_decode, parse_form
+  public :: percent_decode, parse_form, percent_encode
 
 contains
 
@@ -73,6 +73,30 @@ contains
       start = finish + 2
     end do
   end subroutine parse_form
+
+  !> Deja intactos los caracteres no reservados (RFC 3986) y codifica el resto como %XX.
+  pure function percent_encode(text) result(encoded)
+    character(len=*), intent(in) :: text
+    character(len=:), allocatable :: encoded
+    character(len=*), parameter :: UNRESERVED = &
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~'
+    character(len=*), parameter :: HEX = '0123456789ABCDEF'
+    character(len=3*len(text)) :: buffer
+    integer :: i, used, code
+
+    used = 0
+    do i = 1, len(text)
+      if (index(UNRESERVED, text(i:i)) > 0) then
+        buffer(used + 1:used + 1) = text(i:i)
+        used = used + 1
+      else
+        code = ichar(text(i:i))
+        buffer(used + 1:used + 3) = '%'//HEX(code/16 + 1:code/16 + 1)//HEX(mod(code, 16) + 1:mod(code, 16) + 1)
+        used = used + 3
+      end if
+    end do
+    encoded = buffer(:used)
+  end function percent_encode
 
   pure integer function hex_value(digit)
     character(len=1), intent(in) :: digit

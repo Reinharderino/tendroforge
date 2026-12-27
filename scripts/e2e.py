@@ -3,7 +3,8 @@
 
 Uso: scripts/e2e.py <binario>
 """
-import http.client, json, os, signal, socket, subprocess, sys, time
+import base64, hashlib, http.client, http.server, json, os, signal, socket, subprocess, sys, threading, time
+import urllib.parse
 
 BINARY = sys.argv[1]
 failures = []
@@ -24,6 +25,7 @@ def free_port():
 class Server:
     def __init__(self, **env):
         self.port = free_port()
+        env = {name: value.replace("{port}", str(self.port)) for name, value in env.items()}
         self.process = subprocess.Popen(
             [BINARY], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             env={**os.environ, "PORT": str(self.port), **env})
@@ -294,6 +296,157 @@ def test_migrations():
         skipped.stop()
 
 
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+class FakeProvider:
+    """Proveedor OIDC mínimo: discovery, /authorize simulado y /token que verifica PKCE de verdad."""
+
+    def __init__(self, client_id, client_secret):
+        self.client_id, self.client_secret = client_id, client_secret
+        self.codes = {}
+        self.email, self.verified, self.nonce_override = "ana@example.com", True, None
+        provider = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, document):
+                body = json.dumps(document).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                if self.path == "/.well-known/openid-configuration":
+                    self.reply(200, {"issuer": provider.issuer, "authorization_endpoint": provider.issuer + "/authorize",
+                                     "token_endpoint": provider.issuer + "/token"})
+                else:
+                    self.reply(404, {})
+
+            def do_POST(self):
+                form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                value = lambda name: form.get(name, [""])[0]
+                grant = provider.codes.pop(value("code"), None)
+                if (grant is None or value("client_id") != provider.client_id
+                        or value("client_secret") != provider.client_secret
+                        or b64url(hashlib.sha256(value("code_verifier").encode()).digest()) != grant["challenge"]
+                        or value("redirect_uri") != grant["redirect_uri"]):
+                    return self.reply(400, {"error": "invalid_grant"})
+                now = int(time.time())
+                claims = {"iss": provider.issuer, "sub": "fake-" + provider.email, "aud": provider.client_id,
+                          "exp": now + 300, "iat": now, "nonce": provider.nonce_override or grant["nonce"],
+                          "email": provider.email, "email_verified": provider.verified}
+                token = b64url(b'{"alg":"RS256"}') + "." + b64url(json.dumps(claims).encode()) + ".firma"
+                self.reply(200, {"id_token": token, "access_token": "x", "token_type": "Bearer"})
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.issuer = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def authorize(self, location):
+        """Lo que haría el usuario al aceptar en la pantalla del proveedor: devuelve la URL de retorno."""
+        query = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(location).query).items()}
+        code = b64url(os.urandom(16))
+        self.codes[code] = {"challenge": query["code_challenge"], "nonce": query["nonce"],
+                            "redirect_uri": query["redirect_uri"]}
+        return query, query["redirect_uri"] + "?" + urllib.parse.urlencode({"code": code, "state": query["state"]})
+
+
+def cookie_of(response):
+    for name, value in response.getheaders():
+        if name.lower() == "set-cookie" and value.startswith("__Host-tf_session="):
+            return value.split(";")[0]
+    return None
+
+
+def test_auth():
+    if "DATABASE_URL" not in os.environ:
+        check("las sesiones necesitan DATABASE_URL", False)
+        return
+    provider = FakeProvider("hola", "secreto-de-prueba")
+    server = Server(DATABASE_URL=isolated_database("tf_e2e_auth"), OIDC_PROVIDERS="fake",
+                    OIDC_FAKE_ISSUER=provider.issuer, OIDC_FAKE_CLIENT_ID="hola",
+                    OIDC_FAKE_CLIENT_SECRET="secreto-de-prueba", PUBLIC_URL="http://127.0.0.1:{port}")
+    JSON = {"Content-Type": "application/json"}
+    account = json.dumps({"email": "ana@example.com", "password": "una contraseña larga de verdad"})
+    r, body = server.request("POST", "/api/users", account, JSON)
+    check("registro", r.status == 201, body)
+    ana = json.loads(body)["id"] if r.status == 201 else -1
+    check("email repetido es 409", server.request("POST", "/api/users", account, JSON)[0].status == 409)
+    weak = json.dumps({"email": "beto@example.com", "password": "corta"})
+    check("contrasena corta es 422", server.request("POST", "/api/users", weak, JSON)[0].status == 422)
+
+    wrong = json.dumps({"email": "ana@example.com", "password": "otra contraseña cualquiera"})
+    check("login fallido es 401", server.request("POST", "/api/session", wrong, JSON)[0].status == 401)
+    r, _ = server.request("POST", "/api/session", account, JSON)
+    cookie = cookie_of(r)
+    check("login con cookie de sesion", r.status == 204 and cookie is not None)
+    header = next((v for n, v in r.getheaders() if n.lower() == "set-cookie"), "")
+    check("cookie HttpOnly, Secure y SameSite=Lax", all(x in header for x in ("HttpOnly", "Secure", "SameSite=Lax")))
+    check("sin sesion /api/me es 401", server.request("GET", "/api/me")[0].status == 401)
+    r, body = server.request("GET", "/api/me", headers={"Cookie": cookie})
+    me = json.loads(body) if r.status == 200 else {}
+    check("con sesion /api/me responde", me.get("id") == ana and len(me.get("csrf", "")) == 43, body)
+    check("logout sin token CSRF es 403",
+          server.request("DELETE", "/api/session", headers={"Cookie": cookie})[0].status == 403)
+    check("logout desde otro sitio es 403", server.request("DELETE", "/api/session", headers={
+        "Cookie": cookie, "X-CSRF-Token": me.get("csrf", ""), "Origin": "https://evil.example"})[0].status == 403)
+    r, _ = server.request("DELETE", "/api/session", headers={"Cookie": cookie, "X-CSRF-Token": me.get("csrf", "")})
+    check("logout con token CSRF", r.status == 204)
+    check("la sesion cerrada ya no vale", server.request("GET", "/api/me", headers={"Cookie": cookie})[0].status == 401)
+
+    def oidc_login(return_to="/panel"):
+        r, _ = server.request("GET", "/auth/oidc/fake/login?return_to=" + urllib.parse.quote(return_to))
+        location = r.getheader("Location", "")
+        query, callback = provider.authorize(location)
+        path = urllib.parse.urlsplit(callback)
+        return r, location, query, path.path + "?" + path.query
+
+    r, location, query, callback = oidc_login()
+    check("OIDC redirige al proveedor con PKCE S256", r.status == 303 and location.startswith(provider.issuer + "/authorize")
+          and query.get("code_challenge_method") == "S256" and len(query.get("state", "")) == 43, location)
+    r, _ = server.request("GET", callback)
+    cookie = cookie_of(r)
+    check("el retorno abre la sesion y vuelve a return_to", r.status == 303 and r.getheader("Location") == "/panel"
+          and cookie is not None, r.headers)
+    r, body = server.request("GET", "/api/me", headers={"Cookie": cookie or ""})
+    check("la identidad se vinculo a la cuenta por email verificado",
+          r.status == 200 and json.loads(body).get("id") == ana, body)
+    check("repetir el retorno no vale (state de un solo uso)", server.request("GET", callback)[0].status == 400)
+    forged = callback.replace("state=", "state=x")
+    check("state falsificado", server.request("GET", forged)[0].status == 400)
+
+    provider.nonce_override = "otro-nonce"
+    _, _, _, callback = oidc_login()
+    check("nonce distinto se rechaza", server.request("GET", callback)[0].status == 401)
+    provider.nonce_override = None
+    _, _, _, callback = oidc_login("https://evil.example/robar")
+    check("return_to a otro sitio vuelve al inicio", server.request("GET", callback)[0].getheader("Location") == "/")
+    provider.email = "nadie@example.com"
+    _, _, _, callback = oidc_login()
+    check("sin cuenta y sin OIDC_SIGNUP es 403", server.request("GET", callback)[0].status == 403)
+    provider.email, provider.verified = "ana@example.com", False
+    provider.codes.clear()
+    check("proveedor desconocido es 404", server.request("GET", "/auth/oidc/otro/login")[0].status == 404)
+    server.stop()
+
+    proxied = Server(DATABASE_URL=isolated_database("tf_e2e_proxy"), FORWARDED_IP_HEADER="X-Real-IP")
+    for i in range(20):
+        attempt = json.dumps({"email": f"intento{i}@example.com", "password": "una contraseña larga de verdad"})
+        proxied.request("POST", "/api/session", attempt, {**JSON, "X-Real-IP": "198.51.100.9"})
+    late = json.dumps({"email": "otro@example.com", "password": "una contraseña larga de verdad"})
+    check("20 fallos desde una IP la bloquean (X-Real-IP)",
+          proxied.request("POST", "/api/session", late, {**JSON, "X-Real-IP": "198.51.100.9"})[0].status == 429)
+    check("otra IP sigue pudiendo intentar",
+          proxied.request("POST", "/api/session", late, {**JSON, "X-Real-IP": "198.51.100.10"})[0].status == 401)
+    proxied.stop()
+
+
 def test_startup_errors():
     bad = subprocess.run([BINARY], env={**os.environ, "PORT": "abc"}, capture_output=True, timeout=5)
     check("config invalida no arranca", bad.returncode == 1 and b"PORT" in bad.stdout, bad)
@@ -306,7 +459,7 @@ def test_startup_errors():
 
 
 for test in (test_requests, test_drain, test_grace, test_workers, test_cors, test_database, test_migrations,
-             test_startup_errors):
+             test_auth, test_startup_errors):
     test()
 print(f"\n{len(failures)} fallidas")
 sys.exit(bool(failures))

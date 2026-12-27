@@ -5,7 +5,11 @@ module tendroforge_config
   use tendroforge_text, only: string_t, to_lower, to_text
   implicit none
   private
-  public :: config_t, load_config
+  public :: config_t, oidc_provider_t, load_config
+
+  type :: oidc_provider_t
+    character(len=:), allocatable :: name, issuer, client_id, client_secret
+  end type oidc_provider_t
 
   type :: config_t
     character(len=:), allocatable :: bind_address
@@ -27,6 +31,9 @@ module tendroforge_config
     integer :: session_idle_timeout_s = 0
     integer :: session_max_age_s = 0
     character(len=:), allocatable :: forwarded_ip_header  !< vacío: la IP es la del socket
+    character(len=:), allocatable :: public_url           !< https://app.example.com, sin barra final
+    type(oidc_provider_t), allocatable :: oidc(:)
+    logical :: oidc_signup = .false.
   end type config_t
 
   integer, parameter :: MAX_WORKERS = 256
@@ -82,8 +89,91 @@ contains
     if (verify(config%forwarded_ip_header, HEADER_LIST_CHARACTERS(:63)) /= 0 .or. &
         index(config%forwarded_ip_header, ',') > 0) then
       call fail(error, 'config.invalid', 'FORWARDED_IP_HEADER debe ser un nombre de cabecera, como X-Real-IP')
+      return
     end if
+    call read_oidc(config, error)
   end subroutine load_config
+
+  !> OIDC_PROVIDERS=google,entra y, por cada uno, OIDC_GOOGLE_ISSUER, OIDC_GOOGLE_CLIENT_ID y
+  !> OIDC_GOOGLE_CLIENT_SECRET (este último desde un secreto). Exige PUBLIC_URL para armar redirect_uri.
+  subroutine read_oidc(config, error)
+    type(config_t), intent(inout) :: config
+    type(error_t), allocatable, intent(out) :: error
+    character(len=:), allocatable :: names, name, prefix
+    type(oidc_provider_t), allocatable :: grown(:)
+    integer :: start, finish, i
+
+    allocate (config%oidc(0))
+    config%public_url = read_text('PUBLIC_URL', '')
+    call read_flag('OIDC_SIGNUP', .false., config%oidc_signup, error)
+    if (allocated(error)) return
+    if (len(config%public_url) > 0) then
+      if (.not. is_web_url(config%public_url) .or. config%public_url(len(config%public_url):) == '/') then
+        call fail(error, 'config.invalid', 'PUBLIC_URL debe ser como https://app.example.com, sin barra final')
+        return
+      end if
+    end if
+    names = read_text('OIDC_PROVIDERS', '')
+    start = 1
+    do while (start <= len(names))
+      finish = index(names(start:), ',')
+      if (finish == 0) then
+        finish = len(names) + 1
+      else
+        finish = start + finish - 1
+      end if
+      name = to_lower(trim(adjustl(names(start:finish - 1))))
+      start = finish + 1
+      if (len(name) == 0) cycle
+      if (verify(name, 'abcdefghijklmnopqrstuvwxyz0123456789_') /= 0) then
+        call fail(error, 'config.invalid', 'OIDC_PROVIDERS admite nombres como google o entra; se recibió "'//name//'"')
+        return
+      end if
+      allocate (grown(size(config%oidc) + 1))
+      do i = 1, size(config%oidc)
+        call move_alloc(config%oidc(i)%name, grown(i)%name)
+        call move_alloc(config%oidc(i)%issuer, grown(i)%issuer)
+        call move_alloc(config%oidc(i)%client_id, grown(i)%client_id)
+        call move_alloc(config%oidc(i)%client_secret, grown(i)%client_secret)
+      end do
+      prefix = 'OIDC_'//to_upper(name)//'_'
+      grown(size(grown))%name = name
+      grown(size(grown))%issuer = read_text(prefix//'ISSUER', '')
+      grown(size(grown))%client_id = read_text(prefix//'CLIENT_ID', '')
+      grown(size(grown))%client_secret = read_text(prefix//'CLIENT_SECRET', '')
+      call move_alloc(grown, config%oidc)
+      associate (provider => config%oidc(size(config%oidc)))
+        if (.not. is_web_url(provider%issuer) .or. len(provider%client_id) == 0 .or. &
+            len(provider%client_secret) == 0) then
+          call fail(error, 'config.invalid', 'El proveedor OIDC '//name//' necesita '//prefix//'ISSUER (https), '// &
+                    prefix//'CLIENT_ID y '//prefix//'CLIENT_SECRET')
+          return
+        end if
+      end associate
+    end do
+    if (size(config%oidc) > 0 .and. len(config%public_url) == 0) then
+      call fail(error, 'config.invalid', 'OIDC necesita PUBLIC_URL para armar la URL de retorno')
+    end if
+  end subroutine read_oidc
+
+  !> https, o http solo hacia esta misma máquina (desarrollo y pruebas).
+  pure logical function is_web_url(url)
+    character(len=*), intent(in) :: url
+    is_web_url = index(url, 'https://') == 1 .and. len(url) > 8
+    if (is_web_url) return
+    is_web_url = index(url, 'http://localhost') == 1 .or. index(url, 'http://127.0.0.1') == 1
+  end function is_web_url
+
+  pure function to_upper(text) result(upper)
+    character(len=*), intent(in) :: text
+    character(len=len(text)) :: upper
+    integer :: i, code
+    do i = 1, len(text)
+      code = iachar(text(i:i))
+      if (code >= iachar('a') .and. code <= iachar('z')) code = code - 32
+      upper(i:i) = achar(code)
+    end do
+  end function to_upper
 
   subroutine read_cors(config, error)
     type(config_t), intent(inout) :: config

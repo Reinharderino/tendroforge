@@ -39,7 +39,7 @@ Abre <http://localhost:8080> o <http://localhost:8080/api/hello/Ana>.
 Sin Docker, en Ubuntu 24.04:
 
 ```sh
-sudo apt install gfortran libmicrohttpd-dev libpq-dev libargon2-dev libssl-dev postgresql-client pipx valgrind
+sudo apt install gfortran libmicrohttpd-dev libpq-dev libargon2-dev libssl-dev libcurl4-openssl-dev postgresql-client pipx valgrind
 pipx install fpm==0.14.0
 cd examples/hola && fpm run
 ```
@@ -74,6 +74,10 @@ valgrind en `check.sh` lo detecta.
 | `MIGRATIONS_DIR` | `migrations` | Directorio de las migraciones; en la imagen, `/app/migrations` |
 | `SESSION_IDLE_TIMEOUT_S` | `3600` | Una sesión sin uso vence a la hora |
 | `SESSION_MAX_AGE_S` | `43200` | Ninguna sesión dura más de 12 horas |
+| `PUBLIC_URL` | vacío | URL pública de la app (`https://app.example.com`), para el retorno de OIDC |
+| `OIDC_PROVIDERS` | vacío | Proveedores de login OIDC, como `google,entra` |
+| `OIDC_<NOMBRE>_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | | Por proveedor. El secreto, desde un Secret |
+| `OIDC_SIGNUP` | `false` | `true` crea cuentas nuevas al entrar con OIDC; si no, solo entran cuentas existentes |
 | `FORWARDED_IP_HEADER` | vacío | Detrás de un proxy, la cabecera con la IP real (`X-Real-IP`). El proxy debe sobrescribirla siempre |
 
 Un valor inválido impide arrancar. Los nombres no llevan prefijo, igual que las variables estándar de
@@ -150,6 +154,30 @@ Para reglas finas (solo el dueño, por ejemplo), el handler combina `has_permiss
   sitio que no esté en `CORS_ORIGINS`.
 - El login responde igual, y en el mismo tiempo, exista o no la cuenta. 5 fallos por email o 20 por IP
   en 15 minutos la bloquean 15 minutos; el bloqueo por email aplica aunque la cuenta no exista.
+
+### Login con Google, Microsoft Entra u otro proveedor OIDC
+
+```fortran
+call use_oidc(app, config)   ! registra /auth/oidc/{proveedor}/login y .../callback
+```
+
+```sh
+PUBLIC_URL=https://app.example.com
+OIDC_PROVIDERS=google
+OIDC_GOOGLE_ISSUER=https://accounts.google.com
+OIDC_GOOGLE_CLIENT_ID=...
+OIDC_GOOGLE_CLIENT_SECRET=...      # desde un Secret
+```
+
+En el proveedor, registra como URL de retorno `https://app.example.com/auth/oidc/google/callback`. Un
+enlace a `/auth/oidc/google/login?return_to=/panel` inicia el login y, al volver, abre la sesión y
+redirige a `/panel` (solo se aceptan rutas de la propia app).
+
+- Authorization Code con PKCE S256, `state` de un solo uso que vence a los 10 minutos, y `nonce`.
+- El ID token llega directo del proveedor por TLS verificado (OIDC Core 3.1.3.7); se comprueban `iss`,
+  `aud`, `azp`, `exp`, `iat` y `nonce`.
+- Una identidad nueva se vincula a una cuenta existente con el mismo email solo si el proveedor indica
+  `email_verified: true`. Con `OIDC_SIGNUP=false`, quien no tenga cuenta recibe 403.
 
 ### Frontend en otro origen (React, Vue...)
 

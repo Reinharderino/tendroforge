@@ -13,6 +13,7 @@ module tendroforge
   use tendroforge_http, only: request_t, response_t
   use tendroforge_json, only: json_parse, json_t
   use tendroforge_log, only: log_error, log_info
+  use tendroforge_oidc, only: use_oidc
   use tendroforge_pairs, only: pair_list_t
   use tendroforge_query, only: changes_t, column_t, condition_t, query_t, table_t, db_delete, db_fetch, db_insert, &
                                db_update, ilike, is_not_null, is_null, like, operator(==), operator(/=), &

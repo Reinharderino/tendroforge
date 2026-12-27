@@ -8,7 +8,7 @@
 | `src/http/` | Petición, respuesta, URLs, rutas, middleware, CORS y sondas. No conoce sockets |
 | `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
 | `src/data/` | PostgreSQL y query builder. `tendroforge_pg.c` es la frontera con libpq |
-| `src/auth/` | Autenticación. `tendroforge_crypto.c` es la frontera con libargon2 y OpenSSL |
+| `src/auth/` | Usuarios, sesiones, permisos y OIDC. Fronteras en C: `tendroforge_crypto.c` (libargon2, OpenSSL) y `tendroforge_fetch.c` (libcurl) |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
 | `test/`, `scripts/` | Pruebas unitarias, de punta a punta y `check.sh` |
@@ -62,6 +62,15 @@ una vez por minuto, para no escribir en cada petición. Después aplica CSRF y `
 escriben. Cada ruta puede declarar `permission=`; el router lo comprueba después del middleware y antes
 del handler (401 sin sesión, 403 sin permiso). Sin `use_sessions` nadie tiene sesión, así que una ruta
 protegida falla cerrada. `request%client_ip` sale del socket, o de `FORWARDED_IP_HEADER` si hay un proxy de confianza.
+
+## OIDC
+
+`tendroforge_oidc` registra dos rutas por proveedor. El login guarda en `tf_oidc_states` el SHA-256 del
+`state`, el `nonce`, el `code_verifier` de PKCE y el `return_to`, y redirige. El retorno consume el
+`state` con un `DELETE ... RETURNING` (un solo uso), canjea el código en el token endpoint con libcurl
+(solo https, salvo localhost para pruebas; sin seguir redirecciones; 10 s y 1 MB como máximo), valida los
+claims del ID token y abre la sesión con `start_session`, la misma que usa el login con contraseña. El
+discovery se hace una vez por worker, la primera vez que se necesita.
 
 ## Migraciones
 
@@ -119,6 +128,10 @@ src/greetings/
 - **Imagen Ubuntu 24.04.** Misma versión de compilador y librerías que la CI.
 - **Sin criptografía escrita a mano.** Argon2id lo calcula libargon2, y SHA-256 y la comparación en
   tiempo constante, OpenSSL. El framework solo arma las llamadas y codifica en base64url.
+- **OIDC propio en vez de liboauth2.** Authorization Code con PKCE son unas 400 líneas sobre libcurl y
+  nuestro parser JSON; liboauth2 traía cjose, jansson y un diseño pensado para módulos de servidores web.
+  El ID token no se verifica por firma porque llega directo del token endpoint por TLS verificado, como
+  admite OIDC Core 3.1.3.7.
 - **Valgrind en la CI.** gfortran 13 y 14 pierden memoria con constructores de arreglos de tipos con
   componentes allocatable; las pruebas corren bajo valgrind para que cualquier fuga, conocida o de un
   compilador nuevo, rompa la CI y no llegue a producción.
@@ -148,7 +161,8 @@ src/greetings/
 1. **Hecha:** base, HTTP y contenedor.
 2. **Hecha:** prefork, PostgreSQL (consultas parametrizadas, transacciones, timeouts), migraciones al
    arrancar, query builder, `forge transpile` y lectura de JSON.
-3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, login local y OAuth (liboauth2).
+3. **Hecha:** usuarios (Argon2id), sesiones en PostgreSQL, CSRF, permisos en las rutas, roles y login
+   con OIDC.
 4. Un CRUD completo a mano, como referencia para el generador.
 5. Generador: `new app` y `scaffold <tabla>` a partir del catálogo de PostgreSQL. Incluye contratos
    protobuf: de cada entidad sale un `.proto`, y de él los tipos Fortran con codificación binaria y

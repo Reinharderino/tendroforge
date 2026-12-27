@@ -16,7 +16,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 |---|---|
 | 1. Base, servidor HTTP y contenedor | Hecha |
 | 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | Hecha |
-| 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | En curso: usuarios, sesiones, CSRF y permisos hechos; falta OAuth |
+| 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Hecha |
 | 4. Un CRUD completo a mano, como referencia | Pendiente |
 | 5. Generador: `new app` y `scaffold <tabla>`, contratos protobuf | Pendiente |
 
@@ -42,12 +42,14 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 - Usuarios con Argon2id, login con límite de intentos y tiempos iguales, sesiones en PostgreSQL
   (cookie `__Host-`, solo el hash en la base, rotación en cada login) y CSRF con token y `Origin`.
 - Permisos declarados en la ruta (`permission='productos.ver'`, 401/403 antes del handler) y roles.
+- Login con OIDC (Google, Microsoft Entra, Keycloak...): Authorization Code con PKCE, `state` de un solo
+  uso y `nonce`; vincula por email solo si el proveedor lo verificó.
 - App de ejemplo en `examples/hola`, con un módulo separado en dominio y HTTP; responde HTML, formularios
   y JSON (`POST /api/hello`).
 
 ## Qué se comprobó
 
-- 285 comprobaciones del framework, 14 del transpilador, el test del módulo de ejemplo y 61 de punta a
+- 402 comprobaciones del framework, 14 del transpilador, el test del módulo de ejemplo y 85 de punta a
   punta: todas pasan, sobre la imagen oficial `ubuntu:24.04`.
 - Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers
   con la base activa.
@@ -74,6 +76,10 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Concurrencia | Prefork: un maestro y N workers de un hilo |
 | Migraciones | SQL versionado, aplicado al arrancar con un advisory lock |
 | JSON | Parser propio, estricto y con límites; acceso con JSON Pointer |
+| Contraseñas | Argon2id (libargon2) con los parámetros de OWASP |
+| Sesiones | En PostgreSQL, token opaco en cookie `__Host-`; la base guarda solo su SHA-256 |
+| Permisos | RBAC; declarados en la ruta (`permission=`) |
+| OAuth | OIDC propio (Authorization Code + PKCE) sobre libcurl, en vez de liboauth2 |
 | Variables de entorno | Sin prefijo (`PORT`, `WORKERS`, `DATABASE_URL`...); `BIND_ADDRESS` en vez de `HOST` |
 | Parámetros SQL | Builder `sql_params_t`, no arreglos `[...]`: gfortran pierde memoria con ellos |
 | Consultas | Query builder con operadores; lambdas `p => ...` en `.f90f` traducidas al compilar, no interpretadas en runtime, para no volver a meter texto |
@@ -81,7 +87,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Protobuf | En la etapa 5, como contrato por entidad que se regenera al cambiarla |
 | Landing | Fuera del repo: vive en srv1; el README la enlaza |
 
-Propuesto y aún por validar: liboauth2 para OAuth y HTML desde el servidor con htmx para el frontend.
+Propuesto y aún por validar: HTML desde el servidor con htmx para el frontend.
 
 ## Pendiente de decidir
 

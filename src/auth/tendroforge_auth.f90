@@ -32,7 +32,7 @@ module tendroforge_auth
   implicit none
   private
   public :: use_sessions, create_user, login, logout, revoke_sessions, current_user_id, csrf_token, &
-            has_permission, define_role, grant_permission, assign_role, remove_role, SESSION_COOKIE, &
+            has_permission, define_role, grant_permission, assign_role, remove_role, start_session, SESSION_COOKIE, &
             MIN_PASSWORD_LENGTH
 
   character(len=*), parameter :: SESSION_COOKIE = '__Host-tf_session'
@@ -59,6 +59,9 @@ contains
     type(error_t), allocatable :: error
     integer :: i
 
+    ! Sin base de datos no hay dónde guardar sesiones: no se registra nada, como en use_database.
+    if (.not. allocated(config%database_url)) return
+    if (len(config%database_url) == 0) return
     idle_timeout_s = config%session_idle_timeout_s
     max_age_s = config%session_max_age_s
     if (allocated(trusted_origins)) deallocate (trusted_origins)
@@ -294,7 +297,8 @@ contains
     call start_session(request, response, user_id, error)
   end subroutine login
 
-  !> Crea una sesión nueva y borra la que traía la petición: el token cambia en cada login.
+  !> Crea una sesión nueva y borra la que traía la petición: el token cambia en cada login. La usa login
+  !> y también el login con OIDC, una vez que el proveedor confirmó la identidad.
   subroutine start_session(request, response, user_id, error)
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response

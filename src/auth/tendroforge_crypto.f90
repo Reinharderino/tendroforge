@@ -6,8 +6,8 @@ module tendroforge_crypto
   use tendroforge_error, only: error_t, fail
   implicit none
   private
-  public :: hash_password, verify_password, needs_rehash, sha256_hex, random_token, random_bytes, &
-            secure_equals, base64url_encode, base64url_decode
+  public :: hash_password, verify_password, needs_rehash, sha256_hex, sha256_bytes, random_token, random_bytes, &
+            secure_equals, base64url_encode, base64url_decode, pkce_challenge
 
   !> Parámetros de OWASP para Argon2id: 19 MiB, 2 pasadas, 1 carril (~50 ms por login). Con N workers
   !> hasheando a la vez se usan hasta N x 19 MiB. Si se cambian, needs_rehash avisa en el siguiente login.
@@ -82,15 +82,34 @@ contains
   function sha256_hex(data) result(digest_hex)
     character(len=*), intent(in) :: data
     character(len=64) :: digest_hex
-    integer(c_signed_char) :: digest(32)
+    character(len=32) :: digest
     integer :: i, byte
 
-    if (tendroforge_sha256(data, len(data, c_int), digest) == 0) error stop 'tendroforge: SHA-256 falló'
+    digest = sha256_bytes(data)
     do i = 1, 32
-      byte = iand(int(digest(i)), 255)
+      byte = ichar(digest(i:i))
       digest_hex(2*i - 1:2*i) = HEX(byte/16 + 1:byte/16 + 1)//HEX(mod(byte, 16) + 1:mod(byte, 16) + 1)
     end do
   end function sha256_hex
+
+  function sha256_bytes(data) result(digest)
+    character(len=*), intent(in) :: data
+    character(len=32) :: digest
+    integer(c_signed_char) :: raw(32)
+    integer :: i
+
+    if (tendroforge_sha256(data, len(data, c_int), raw) == 0) error stop 'tendroforge: SHA-256 falló'
+    do i = 1, 32
+      digest(i:i) = char(iand(int(raw(i)), 255))
+    end do
+  end function sha256_bytes
+
+  !> code_challenge de PKCE con el método S256 (RFC 7636).
+  function pkce_challenge(verifier) result(challenge)
+    character(len=*), intent(in) :: verifier
+    character(len=:), allocatable :: challenge
+    challenge = base64url_encode(sha256_bytes(verifier))
+  end function pkce_challenge
 
   function random_bytes(count) result(bytes)
     integer, intent(in) :: count

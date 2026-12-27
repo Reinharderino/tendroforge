@@ -1,7 +1,8 @@
 !> Raíz de composición: el único lugar que conoce todos los módulos.
 program main
   use tendroforge, only: app_t, config_t, error_t, load_config, log_error, register_health, run_server, use_cors, &
-                         use_database
+                         use_database, use_oidc, use_sessions
+  use accounts_http, only: register_accounts
   use greetings_http, only: register_greetings
   implicit none
   type(app_t), target :: app
@@ -15,8 +16,11 @@ program main
     call use_database(app, config, error)
   end if
   if (.not. allocated(error)) then
+    call use_sessions(app, config)  ! solo con base de datos
+    call use_oidc(app, config)      ! solo si OIDC_PROVIDERS está definida
     call register_health(app)
     call register_greetings(app)
+    call register_accounts(app)
     call run_server(app, config, error)
   end if
   if (allocated(error)) then
