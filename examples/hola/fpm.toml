@@ -1,0 +1,15 @@
+name = "hola"
+version = "0.1.0"
+description = "Monolito modular de ejemplo construido con tendroforge"
+
+[build]
+auto-executables = true
+auto-tests = true
+
+[dependencies]
+tendroforge = { path = "../.." }
+
+[fortran]
+implicit-typing = false
+implicit-external = false
+source-form = "free"

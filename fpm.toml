@@ -1,0 +1,17 @@
+name = "tendroforge"
+version = "0.1.0"
+description = "Framework web para monolitos modulares en Fortran"
+
+[build]
+auto-executables = false
+auto-tests = true
+auto-examples = false
+link = ["microhttpd"]
+
+[install]
+library = false
+
+[fortran]
+implicit-typing = false
+implicit-external = false
+source-form = "free"

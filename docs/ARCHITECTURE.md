@@ -1,0 +1,59 @@
+# Arquitectura
+
+## Mapa
+
+| Ruta | Responsabilidad |
+|---|---|
+| `src/core/` | Errores, texto, configuración y logs. No conoce HTTP |
+| `src/http/` | Petición, respuesta, URLs, rutas, middleware y sondas. No conoce sockets |
+| `src/server/` | Servidor embebido. `tendroforge_shim.c` es la frontera con libmicrohttpd |
+| `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
+| `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
+| `test/`, `scripts/` | Pruebas unitarias, de punta a punta y `check.sh` |
+| `deploy/` | Kubernetes y ECS |
+
+Dependencias: `server -> http -> core`, nunca al revés. Las apps solo usan `tendroforge`, salvo el dominio,
+que solo usa `tendroforge_error`.
+
+## Una petición
+
+1. libmicrohttpd recibe; el shim acumula el cuerpo hasta `TENDROFORGE_MAX_BODY_BYTES`.
+2. `tendroforge_dispatch` crea `request_t` y le asigna un id (propio, o el de `X-Request-Id` si es seguro).
+3. `app%handle` valida la URL, recorre el middleware y llama al handler de la ruta.
+4. Se envía la respuesta y se escribe una línea JSON en stdout, sin query string.
+
+## Un módulo de negocio
+
+```
+src/greetings/
+  greetings_domain.f90   reglas; sin HTTP ni base de datos
+  greetings_http.f90     traduce HTTP <-> dominio; publica register_greetings(app)
+```
+
+`app/main.f90` es el único que conoce todos los módulos. Un módulo no importa el interior de otro.
+
+## Decisiones
+
+- **Shim en C.** `MHD_start_daemon` es variádica y no se puede llamar desde Fortran de forma portable.
+- **Un hilo por proceso.** Evita problemas de concurrencia en el runtime de Fortran; se escala con réplicas.
+- **Errores como valores.** `error_t` asignado significa fallo. Los errores de programación (rutas
+  duplicadas, índices fuera de rango) abortan el proceso.
+- **Comprobación de arreglos en producción.** Se prefiere reiniciar a leer memoria ajena.
+- **Imagen Ubuntu 24.04.** Misma versión de compilador y librerías que la CI.
+
+## Límites conocidos
+
+- Un handler lento bloquea a los demás, incluidas las sondas. Hay que resolverlo junto con PostgreSQL:
+  tiempos máximos por consulta y varios procesos por contenedor.
+- `/health/ready` aún no comprueba dependencias.
+- Hay escape de JSON, pero no lectura de JSON.
+- Sin archivos estáticos, compresión ni subida de archivos.
+- `POST /` del ejemplo no tiene protección CSRF; llega con auth y sesiones.
+
+## Etapas
+
+1. **Hecha:** base, HTTP y contenedor.
+2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, lectura de JSON.
+3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, login local y OAuth (liboauth2).
+4. Un CRUD completo a mano, como referencia para el generador.
+5. Generador: `new app` y `scaffold <tabla>` a partir del catálogo de PostgreSQL.

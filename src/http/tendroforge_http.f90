@@ -1,0 +1,168 @@
+!> Petición y respuesta HTTP, independientes del servidor que las transporta.
+module tendroforge_http
+  use tendroforge_pairs, only: pair_list_t
+  use tendroforge_text, only: json_string, to_lower, to_text
+  use tendroforge_url, only: parse_form
+  implicit none
+  private
+  public :: request_t, response_t, new_request, reason_phrase
+
+  character(len=*), parameter :: FORM_TYPE = 'application/x-www-form-urlencoded'
+
+  type :: request_t
+    character(len=:), allocatable :: method
+    character(len=:), allocatable :: target  !< tal como llegó: ruta + query, sin decodificar
+    character(len=:), allocatable :: path    !< ruta sin query, sin decodificar
+    character(len=:), allocatable :: body
+    character(len=:), allocatable :: id      !< correlaciona respuesta y logs
+    type(pair_list_t) :: query
+    type(pair_list_t) :: params              !< valores de los `{segmentos}` de la ruta
+    type(pair_list_t), private :: headers    !< nombres en minúsculas
+  contains
+    procedure :: add_header => request_add_header
+    procedure :: header => request_header
+    procedure :: param => request_param
+    procedure :: read_form
+  end type request_t
+
+  type :: response_t
+    integer :: status = 200
+    character(len=:), allocatable :: content_type
+    character(len=:), allocatable :: body
+    type(pair_list_t) :: headers
+  contains
+    procedure :: text
+    procedure :: html
+    procedure :: json
+    procedure :: problem
+    procedure :: add_header => response_add_header
+    procedure, private :: write_body
+  end type response_t
+
+contains
+
+  function new_request(method, target, body) result(request)
+    character(len=*), intent(in) :: method, target
+    character(len=*), intent(in), optional :: body
+    type(request_t) :: request
+    integer :: mark
+
+    request%method = method
+    request%target = target
+    mark = index(target, '?')
+    if (mark > 0) then
+      request%path = target(:mark - 1)
+    else
+      request%path = target
+    end if
+    request%body = ''
+    if (present(body)) request%body = body
+    request%id = ''
+  end function new_request
+
+  subroutine request_add_header(self, name, value)
+    class(request_t), intent(inout) :: self
+    character(len=*), intent(in) :: name, value
+    call self%headers%add(to_lower(name), value)
+  end subroutine request_add_header
+
+  function request_header(self, name) result(value)
+    class(request_t), intent(in) :: self
+    character(len=*), intent(in) :: name
+    character(len=:), allocatable :: value
+    value = self%headers%get(to_lower(name))
+  end function request_header
+
+  function request_param(self, name) result(value)
+    class(request_t), intent(in) :: self
+    character(len=*), intent(in) :: name
+    character(len=:), allocatable :: value
+    value = self%params%get(name)
+  end function request_param
+
+  !> Lee un formulario HTML. `ok` es falso si el tipo de contenido o la codificación no valen.
+  subroutine read_form(self, form, ok)
+    class(request_t), intent(in) :: self
+    type(pair_list_t), intent(out) :: form
+    logical, intent(out) :: ok
+    character(len=:), allocatable :: content_type
+    integer :: separator
+
+    content_type = to_lower(self%header('content-type'))
+    separator = index(content_type, ';')
+    if (separator > 0) content_type = content_type(:separator - 1)
+    ok = trim(content_type) == FORM_TYPE
+    if (ok) call parse_form(self%body, form, ok)
+  end subroutine read_form
+
+  subroutine write_body(self, content_type, body, status)
+    class(response_t), intent(inout) :: self
+    character(len=*), intent(in) :: content_type, body
+    integer, intent(in), optional :: status
+
+    self%content_type = content_type
+    self%body = body
+    self%status = 200
+    if (present(status)) self%status = status
+  end subroutine write_body
+
+  subroutine text(self, body, status)
+    class(response_t), intent(inout) :: self
+    character(len=*), intent(in) :: body
+    integer, intent(in), optional :: status
+    call self%write_body('text/plain; charset=utf-8', body, status)
+  end subroutine text
+
+  subroutine html(self, body, status)
+    class(response_t), intent(inout) :: self
+    character(len=*), intent(in) :: body
+    integer, intent(in), optional :: status
+    call self%write_body('text/html; charset=utf-8', body, status)
+  end subroutine html
+
+  !> `body` ya debe ser JSON; usa `json_string` para los textos.
+  subroutine json(self, body, status)
+    class(response_t), intent(inout) :: self
+    character(len=*), intent(in) :: body
+    integer, intent(in), optional :: status
+    call self%write_body('application/json', body, status)
+  end subroutine json
+
+  !> Error en formato estándar application/problem+json (RFC 9457).
+  subroutine problem(self, status, detail)
+    class(response_t), intent(inout) :: self
+    integer, intent(in) :: status
+    character(len=*), intent(in) :: detail
+
+    call self%write_body('application/problem+json', &
+      '{"type":"about:blank","title":'//json_string(reason_phrase(status))// &
+      ',"status":'//to_text(status)//',"detail":'//json_string(detail)//'}', status)
+  end subroutine problem
+
+  subroutine response_add_header(self, name, value)
+    class(response_t), intent(inout) :: self
+    character(len=*), intent(in) :: name, value
+    call self%headers%add(name, value)
+  end subroutine response_add_header
+
+  pure function reason_phrase(status) result(phrase)
+    integer, intent(in) :: status
+    character(len=:), allocatable :: phrase
+
+    select case (status)
+    case (400); phrase = 'Bad Request'
+    case (401); phrase = 'Unauthorized'
+    case (403); phrase = 'Forbidden'
+    case (404); phrase = 'Not Found'
+    case (405); phrase = 'Method Not Allowed'
+    case (409); phrase = 'Conflict'
+    case (413); phrase = 'Content Too Large'
+    case (415); phrase = 'Unsupported Media Type'
+    case (422); phrase = 'Unprocessable Content'
+    case (500); phrase = 'Internal Server Error'
+    case (503); phrase = 'Service Unavailable'
+    case default; phrase = 'Error'
+    end select
+  end function reason_phrase
+
+end module tendroforge_http

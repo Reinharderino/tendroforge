@@ -1,0 +1,14 @@
+!> Punto de entrada: `use tendroforge` da acceso a toda la API pública.
+module tendroforge
+  use tendroforge_app, only: app_t, handler_i, middleware_i, next_t
+  use tendroforge_config, only: config_t, load_config
+  use tendroforge_error, only: error_t, fail
+  use tendroforge_health, only: register_health
+  use tendroforge_http, only: request_t, response_t
+  use tendroforge_log, only: log_error, log_info
+  use tendroforge_pairs, only: pair_list_t
+  use tendroforge_server, only: run_server
+  use tendroforge_text, only: html_escape, json_string, to_text
+  implicit none
+  public
+end module tendroforge

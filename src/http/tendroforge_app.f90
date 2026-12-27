@@ -1,0 +1,324 @@
+!> Aplicación: rutas y middleware. No conoce sockets, así que se prueba sin red.
+module tendroforge_app
+  use tendroforge_http, only: request_t, response_t
+  use tendroforge_pairs, only: pair_list_t
+  use tendroforge_text, only: string_t
+  use tendroforge_url, only: parse_form, percent_decode
+  implicit none
+  private
+  public :: app_t, next_t, handler_i, middleware_i
+
+  type :: route_t
+    character(len=:), allocatable :: method
+    type(string_t), allocatable :: segments(:)
+    procedure(handler_i), pointer, nopass :: handler => null()
+  end type route_t
+
+  type :: middleware_t
+    procedure(middleware_i), pointer, nopass :: run => null()
+  end type middleware_t
+
+  type :: app_t
+    private
+    type(route_t), allocatable :: routes(:)
+    type(middleware_t), allocatable :: middleware(:)
+  contains
+    procedure :: get => app_get
+    procedure :: post => app_post
+    procedure :: put => app_put
+    procedure :: patch => app_patch
+    procedure :: delete => app_delete
+    procedure :: use => app_use
+    procedure :: handle
+    procedure, private :: add_route
+    procedure, private :: dispatch
+  end type app_t
+
+  type :: next_t
+    private
+    class(app_t), pointer :: app => null()
+    integer :: position = 0
+  contains
+    procedure :: run => run_next
+  end type next_t
+
+  abstract interface
+    subroutine handler_i(request, response)
+      import :: request_t, response_t
+      type(request_t), intent(in) :: request
+      type(response_t), intent(inout) :: response
+    end subroutine handler_i
+
+    !> Llama a `next%run` para continuar, o responde y retorna para cortar la cadena.
+    recursive subroutine middleware_i(request, response, next)
+      import :: request_t, response_t, next_t
+      type(request_t), intent(inout) :: request
+      type(response_t), intent(inout) :: response
+      class(next_t), intent(in) :: next
+    end subroutine middleware_i
+  end interface
+
+contains
+
+  subroutine app_get(self, pattern, handler)
+    class(app_t), intent(inout) :: self
+    character(len=*), intent(in) :: pattern
+    procedure(handler_i) :: handler
+    call self%add_route('GET', pattern, handler)
+  end subroutine app_get
+
+  subroutine app_post(self, pattern, handler)
+    class(app_t), intent(inout) :: self
+    character(len=*), intent(in) :: pattern
+    procedure(handler_i) :: handler
+    call self%add_route('POST', pattern, handler)
+  end subroutine app_post
+
+  subroutine app_put(self, pattern, handler)
+    class(app_t), intent(inout) :: self
+    character(len=*), intent(in) :: pattern
+    procedure(handler_i) :: handler
+    call self%add_route('PUT', pattern, handler)
+  end subroutine app_put
+
+  subroutine app_patch(self, pattern, handler)
+    class(app_t), intent(inout) :: self
+    character(len=*), intent(in) :: pattern
+    procedure(handler_i) :: handler
+    call self%add_route('PATCH', pattern, handler)
+  end subroutine app_patch
+
+  subroutine app_delete(self, pattern, handler)
+    class(app_t), intent(inout) :: self
+    character(len=*), intent(in) :: pattern
+    procedure(handler_i) :: handler
+    call self%add_route('DELETE', pattern, handler)
+  end subroutine app_delete
+
+  !> El primero registrado es el más externo.
+  subroutine app_use(self, middleware)
+    class(app_t), intent(inout) :: self
+    procedure(middleware_i) :: middleware
+    type(middleware_t) :: entry
+
+    entry%run => middleware
+    if (.not. allocated(self%middleware)) allocate (self%middleware(0))
+    self%middleware = [self%middleware, entry]
+  end subroutine app_use
+
+  subroutine add_route(self, method, pattern, handler)
+    class(app_t), intent(inout) :: self
+    character(len=*), intent(in) :: method, pattern
+    procedure(handler_i) :: handler
+    type(route_t), allocatable :: grown(:)
+    type(route_t) :: route
+    integer :: i
+
+    ! Errores de programación: se detienen al arrancar, no en la primera petición.
+    if (index(pattern, '/') /= 1) error stop 'tendroforge: la ruta debe empezar con "/"'
+    route%method = method
+    route%segments = split_path(pattern)
+    route%handler => handler
+
+    if (.not. allocated(self%routes)) allocate (self%routes(0))
+    do i = 1, size(self%routes)
+      if (self%routes(i)%method == method .and. same_shape(self%routes(i)%segments, route%segments)) then
+        error stop 'tendroforge: dos rutas atienden el mismo metodo y camino'
+      end if
+    end do
+    allocate (grown(size(self%routes) + 1))
+    do i = 1, size(self%routes)
+      grown(i) = self%routes(i)
+    end do
+    grown(size(grown)) = route
+    call move_alloc(grown, self%routes)
+  end subroutine add_route
+
+  !> Atiende una petición completa. Siempre deja una respuesta válida.
+  subroutine handle(self, request, response)
+    class(app_t), target, intent(in) :: self
+    type(request_t), intent(inout) :: request
+    type(response_t), intent(out) :: response
+    type(next_t) :: chain
+    logical :: ok
+
+    response%content_type = ''
+    response%body = ''
+    ok = index(request%path, '/') == 1
+    if (ok) call parse_form(request%target(len(request%path) + 2:), request%query, ok)
+    if (ok) then
+      chain%app => self
+      call chain%run(request, response)
+    else
+      call response%problem(400, 'La URL no es válida')
+    end if
+
+    call response%add_header('X-Content-Type-Options', 'nosniff')
+    if (len(request%id) > 0) call response%add_header('X-Request-Id', request%id)
+  end subroutine handle
+
+  recursive subroutine run_next(self, request, response)
+    class(next_t), intent(in) :: self
+    type(request_t), intent(inout) :: request
+    type(response_t), intent(inout) :: response
+    type(next_t) :: following
+    integer :: total
+
+    total = 0
+    if (allocated(self%app%middleware)) total = size(self%app%middleware)
+    if (self%position >= total) then
+      call self%app%dispatch(request, response)
+      return
+    end if
+    following%app => self%app
+    following%position = self%position + 1
+    call self%app%middleware(following%position)%run(request, response, following)
+  end subroutine run_next
+
+  subroutine dispatch(self, request, response)
+    class(app_t), intent(in) :: self
+    type(request_t), intent(inout) :: request
+    type(response_t), intent(inout) :: response
+    type(string_t), allocatable :: raw(:), segments(:)
+    character(len=:), allocatable :: method, allowed
+    integer :: i, best
+    logical :: ok
+
+    ! Se separa antes de decodificar: un %2F es parte del valor, no un separador.
+    raw = split_path(request%path)
+    allocate (segments(size(raw)))
+    do i = 1, size(raw)
+      call percent_decode(raw(i)%text, segments(i)%text, ok)
+      if (.not. ok) then
+        call response%problem(400, 'La URL no es válida')
+        return
+      end if
+    end do
+
+    method = request%method
+    if (method == 'HEAD') method = 'GET'  ! el servidor omite el cuerpo
+    best = 0
+    allowed = ''
+    if (allocated(self%routes)) then
+      do i = 1, size(self%routes)
+        if (.not. matches(self%routes(i)%segments, segments)) cycle
+        if (index(allowed, self%routes(i)%method) == 0) then
+          if (len(allowed) > 0) allowed = allowed//', '
+          allowed = allowed//self%routes(i)%method
+          if (self%routes(i)%method == 'GET') allowed = allowed//', HEAD'
+        end if
+        if (self%routes(i)%method /= method) cycle
+        if (best > 0) then
+          if (.not. is_more_specific(self%routes(i)%segments, self%routes(best)%segments)) cycle
+        end if
+        best = i
+      end do
+    end if
+
+    if (best > 0) then
+      request%params = bind_params(self%routes(best)%segments, segments)
+      call self%routes(best)%handler(request, response)
+    else if (len(allowed) > 0) then
+      call response%add_header('Allow', allowed)
+      call response%problem(405, 'Método no permitido para este recurso')
+    else
+      call response%problem(404, 'El recurso no existe')
+    end if
+  end subroutine dispatch
+
+  !> "/a/b" -> [a, b]; "/" -> []; "/a/" -> [a, ''].
+  function split_path(path) result(segments)
+    character(len=*), intent(in) :: path
+    type(string_t), allocatable :: segments(:)
+    integer :: i, total, start
+
+    if (len(path) <= 1) then
+      allocate (segments(0))
+      return
+    end if
+    total = 0
+    do i = 1, len(path)
+      if (path(i:i) == '/') total = total + 1
+    end do
+    allocate (segments(total))
+    total = 0
+    start = 2
+    do i = 2, len(path) + 1
+      if (i <= len(path)) then
+        if (path(i:i) /= '/') cycle
+      end if
+      total = total + 1
+      segments(total)%text = path(start:i - 1)
+      start = i + 1
+    end do
+  end function split_path
+
+  pure logical function is_param(segment)
+    type(string_t), intent(in) :: segment
+    integer :: length
+    length = len(segment%text)
+    is_param = .false.
+    if (length > 2) is_param = segment%text(1:1) == '{' .and. segment%text(length:length) == '}'
+  end function is_param
+
+  pure logical function equal_text(a, b)
+    type(string_t), intent(in) :: a, b
+    equal_text = len(a%text) == len(b%text)
+    if (equal_text) equal_text = a%text == b%text
+  end function equal_text
+
+  !> Un parámetro nunca acepta un segmento vacío.
+  pure logical function matches(pattern, segments)
+    type(string_t), intent(in) :: pattern(:), segments(:)
+    integer :: i
+
+    matches = size(pattern) == size(segments)
+    if (.not. matches) return
+    do i = 1, size(pattern)
+      if (is_param(pattern(i))) then
+        matches = len(segments(i)%text) > 0
+      else
+        matches = equal_text(pattern(i), segments(i))
+      end if
+      if (.not. matches) return
+    end do
+  end function matches
+
+  !> Entre rutas que coinciden gana la que tiene texto fijo más a la izquierda.
+  pure logical function is_more_specific(candidate, current)
+    type(string_t), intent(in) :: candidate(:), current(:)
+    integer :: i
+
+    is_more_specific = .false.
+    do i = 1, size(candidate)
+      if (is_param(candidate(i)) .eqv. is_param(current(i))) cycle
+      is_more_specific = is_param(current(i))
+      return
+    end do
+  end function is_more_specific
+
+  pure logical function same_shape(a, b)
+    type(string_t), intent(in) :: a(:), b(:)
+    integer :: i
+
+    same_shape = size(a) == size(b)
+    if (.not. same_shape) return
+    do i = 1, size(a)
+      if (is_param(a(i)) .and. is_param(b(i))) cycle
+      same_shape = equal_text(a(i), b(i))
+      if (.not. same_shape) return
+    end do
+  end function same_shape
+
+  function bind_params(pattern, segments) result(params)
+    type(string_t), intent(in) :: pattern(:), segments(:)
+    type(pair_list_t) :: params
+    integer :: i
+
+    do i = 1, size(pattern)
+      if (.not. is_param(pattern(i))) cycle
+      call params%add(pattern(i)%text(2:len(pattern(i)%text) - 1), segments(i)%text)
+    end do
+  end function bind_params
+
+end module tendroforge_app
