@@ -132,6 +132,40 @@ contains
     call expect_config_error('TENDROFORGE_PORT', 'abc')
     call expect_config_error('TENDROFORGE_MAX_BODY_BYTES', '-1')
     call expect_config_error('TENDROFORGE_MAX_BODY_BYTES', '99999999999')
+    call test_cors_config()
   end subroutine test_config
+
+  subroutine test_cors_config()
+    type(config_t) :: config
+    type(error_t), allocatable :: error
+    call load_config(config, error)
+    call check('CORS apagado por defecto', size(config%cors_origins) == 0 .and. .not. config%cors_credentials)
+    call check('CORS max-age por defecto', config%cors_max_age_s == 600)
+    call set('TENDROFORGE_CORS_ORIGINS', ' https://App.Example.com , http://localhost:5173,')
+    call set('TENDROFORGE_CORS_CREDENTIALS', 'true')
+    call load_config(config, error)
+    call check('CORS lee origenes', .not. allocated(error) .and. size(config%cors_origins) == 2)
+    if (size(config%cors_origins) == 2) then
+      call check_text('origen normalizado', config%cors_origins(1)%text, 'https://app.example.com')
+      call check_text('origen con puerto', config%cors_origins(2)%text, 'http://localhost:5173')
+    end if
+    call check('CORS lee credenciales', config%cors_credentials)
+    call set('TENDROFORGE_CORS_ORIGINS', '*')
+    call load_config(config, error)
+    call check('comodin con credenciales no arranca', allocated(error))
+    call set('TENDROFORGE_CORS_CREDENTIALS', '')
+    call load_config(config, error)
+    call check('comodin sin credenciales vale', .not. allocated(error))
+    call set('TENDROFORGE_CORS_ORIGINS', '')
+    call expect_config_error('TENDROFORGE_CORS_ORIGINS', 'https://a.com/')
+    call expect_config_error('TENDROFORGE_CORS_ORIGINS', 'a.com')
+    call expect_config_error('TENDROFORGE_CORS_ORIGINS', 'null')
+    call expect_config_error('TENDROFORGE_CORS_ORIGINS', 'https://')
+    call expect_config_error('TENDROFORGE_CORS_ORIGINS', 'https://a.com/x')
+    call expect_config_error('TENDROFORGE_CORS_ORIGINS', 'https://user@a.com')
+    call expect_config_error('TENDROFORGE_CORS_CREDENTIALS', 'yes')
+    call expect_config_error('TENDROFORGE_CORS_HEADERS', 'Content-Type; X')
+    call expect_config_error('TENDROFORGE_CORS_MAX_AGE_S', '90000')
+  end subroutine test_cors_config
 
 end program test_core

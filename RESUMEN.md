@@ -24,6 +24,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 
 - Rutas con parámetros, middleware, formularios y errores en `application/problem+json`.
 - `OPTIONS` automático: 204 con `Allow` por ruta, y `OPTIONS *` para el servidor. Pasa por el middleware.
+- CORS opcional para frontends en otro origen (React, Vue...): orígenes exactos, credenciales y
+  preflight, configurado con `TENDROFORGE_CORS_*`.
 - Configuración por variables de entorno `TENDROFORGE_*`, logs JSON y sondas de salud.
 - Apagado ordenado al recibir SIGTERM.
 - Varios procesos (prefork): un worker lento o caído no detiene a los demás, y el maestro lo reemplaza.
@@ -31,7 +33,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 
 ## Qué se comprobó
 
-- 95 comprobaciones del framework, el test del módulo de ejemplo y 41 de punta a punta: todas pasan,
+- 143 comprobaciones del framework, el test del módulo de ejemplo y 45 de punta a punta: todas pasan,
   sobre la imagen oficial `ubuntu:24.04`.
 - Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers.
 - Unas 32.000 peticiones por segundo con un "hola mundo" en el entorno de desarrollo, no en srv1

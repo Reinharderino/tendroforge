@@ -5,7 +5,7 @@
 | Ruta | Responsabilidad |
 |---|---|
 | `src/core/` | Errores, texto, configuración y logs. No conoce HTTP |
-| `src/http/` | Petición, respuesta, URLs, rutas, middleware y sondas. No conoce sockets |
+| `src/http/` | Petición, respuesta, URLs, rutas, middleware, CORS y sondas. No conoce sockets |
 | `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
@@ -65,6 +65,8 @@ src/greetings/
 - `/health/ready` aún no comprueba dependencias.
 - Hay escape de JSON, pero no lectura de JSON.
 - Sin archivos estáticos, compresión ni subida de archivos.
+- La política CORS es una por proceso: el middleware no recibe contexto. Basta mientras cada proceso
+  sirva una sola app.
 - `POST /` del ejemplo no tiene protección CSRF; llega con auth y sesiones.
 
 ## Etapas

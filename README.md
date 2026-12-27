@@ -55,8 +55,25 @@ cd examples/hola && fpm run
 | `TENDROFORGE_MAX_CONNECTIONS` | `1000` | Conexiones simultáneas, por worker |
 | `TENDROFORGE_IDLE_TIMEOUT_S` | `30` | Cierra conexiones sin actividad |
 | `TENDROFORGE_SHUTDOWN_GRACE_S` | `20` | Tiempo para terminar peticiones al recibir SIGTERM |
+| `TENDROFORGE_CORS_ORIGINS` | vacío (apagado) | Orígenes exactos separados por comas, como `https://app.example.com,http://localhost:5173`, o `*` |
+| `TENDROFORGE_CORS_CREDENTIALS` | `false` | `true` permite cookies y `Authorization` desde esos orígenes. No se combina con `*` |
+| `TENDROFORGE_CORS_HEADERS` | `Content-Type, Authorization, X-Request-Id` | Cabeceras que el frontend puede enviar |
+| `TENDROFORGE_CORS_MAX_AGE_S` | `600` | Segundos que el navegador recuerda un preflight |
 
 Un valor inválido impide arrancar.
+
+### Frontend en otro origen (React, Vue...)
+
+Registra CORS antes que cualquier otro middleware, para que también cubra las respuestas que estos
+corten (un 401, por ejemplo):
+
+```fortran
+call use_cors(app, config)
+```
+
+Con un origen no permitido, el servidor responde igual pero sin cabeceras CORS, y es el navegador el
+que bloquea la respuesta. Nunca incluyas `null` en la lista: lo envían iframes aislados y archivos
+locales, y abriría la API a cualquiera que los use.
 
 ## Desplegar
 

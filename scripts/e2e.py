@@ -208,6 +208,24 @@ def test_workers():
     check("si el maestro muere, los workers también", wait_for(lambda: not any(os.path.exists(f"/proc/{p}") for p in children)))
 
 
+def test_cors():
+    front = "http://localhost:5173"
+    server = Server(TENDROFORGE_CORS_ORIGINS=front)
+    r, _ = server.request("OPTIONS", "/api/hello/Ana", headers={
+        "Origin": front, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "content-type"})
+    check("preflight CORS", r.status == 204 and r.getheader("Access-Control-Allow-Origin") == front
+          and r.getheader("Access-Control-Allow-Methods") == "GET, HEAD, OPTIONS", r.headers)
+    r, _ = server.request("GET", "/api/hello/Ana", headers={"Origin": front})
+    check("GET con CORS", r.getheader("Access-Control-Allow-Origin") == front
+          and r.getheader("Access-Control-Expose-Headers") == "X-Request-Id", r.headers)
+    r, _ = server.request("GET", "/api/hello/Ana", headers={"Origin": "https://evil.example"})
+    check("origen ajeno sin permiso", r.status == 200 and r.getheader("Access-Control-Allow-Origin") is None)
+    server.stop()
+    bad = subprocess.run([BINARY], env={**os.environ, "TENDROFORGE_CORS_ORIGINS": "*",
+                                         "TENDROFORGE_CORS_CREDENTIALS": "true"}, capture_output=True, timeout=5)
+    check("comodin con credenciales no arranca", bad.returncode == 1 and b"TENDROFORGE_CORS" in bad.stdout, bad)
+
+
 def test_startup_errors():
     bad = subprocess.run([BINARY], env={**os.environ, "TENDROFORGE_PORT": "abc"}, capture_output=True, timeout=5)
     check("config invalida no arranca", bad.returncode == 1 and b"TENDROFORGE_PORT" in bad.stdout, bad)
@@ -219,7 +237,7 @@ def test_startup_errors():
     server.stop()
 
 
-for test in (test_requests, test_drain, test_grace, test_workers, test_startup_errors):
+for test in (test_requests, test_drain, test_grace, test_workers, test_cors, test_startup_errors):
     test()
 print(f"\n{len(failures)} fallidas")
 sys.exit(bool(failures))

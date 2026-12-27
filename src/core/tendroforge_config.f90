@@ -2,7 +2,7 @@
 module tendroforge_config
   use, intrinsic :: iso_c_binding, only: c_int
   use tendroforge_error, only: error_t, fail
-  use tendroforge_text, only: to_text
+  use tendroforge_text, only: string_t, to_lower, to_text
   implicit none
   private
   public :: config_t, load_config
@@ -15,9 +15,17 @@ module tendroforge_config
     integer :: idle_timeout_s = 0
     integer :: shutdown_grace_s = 0
     integer :: workers = 0
+    type(string_t), allocatable :: cors_origins(:)  !< vacío: CORS apagado; '*' acepta cualquiera
+    logical :: cors_credentials = .false.
+    character(len=:), allocatable :: cors_headers
+    integer :: cors_max_age_s = 0
   end type config_t
 
   integer, parameter :: MAX_WORKERS = 256
+  character(len=*), parameter :: DEFAULT_CORS_HEADERS = 'Content-Type, Authorization, X-Request-Id'
+  character(len=*), parameter :: LOWER_ALPHANUMERIC = 'abcdefghijklmnopqrstuvwxyz0123456789'
+  character(len=*), parameter :: HEADER_LIST_CHARACTERS = &
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-, '
 
   interface
     integer(c_int) function tendroforge_cpu_count() bind(C)
@@ -45,7 +53,99 @@ contains
     if (allocated(error)) return
     call read_integer('TENDROFORGE_WORKERS', min(int(tendroforge_cpu_count()), MAX_WORKERS), 1, MAX_WORKERS, &
                       config%workers, error)
+    if (allocated(error)) return
+    call read_cors(config, error)
   end subroutine load_config
+
+  subroutine read_cors(config, error)
+    type(config_t), intent(inout) :: config
+    type(error_t), allocatable, intent(out) :: error
+    integer :: i
+
+    call read_origins('TENDROFORGE_CORS_ORIGINS', config%cors_origins, error)
+    if (allocated(error)) return
+    call read_flag('TENDROFORGE_CORS_CREDENTIALS', .false., config%cors_credentials, error)
+    if (allocated(error)) return
+    config%cors_headers = read_text('TENDROFORGE_CORS_HEADERS', DEFAULT_CORS_HEADERS)
+    if (verify(config%cors_headers, HEADER_LIST_CHARACTERS) /= 0) then
+      call fail(error, 'config.invalid', 'TENDROFORGE_CORS_HEADERS debe ser una lista de nombres separados por comas')
+      return
+    end if
+    call read_integer('TENDROFORGE_CORS_MAX_AGE_S', 600, 0, 86400, config%cors_max_age_s, error)
+    if (allocated(error)) return
+    do i = 1, size(config%cors_origins)
+      if (config%cors_origins(i)%text == '*' .and. config%cors_credentials) then
+        call fail(error, 'config.invalid', 'TENDROFORGE_CORS_ORIGINS="*" no se combina con '// &
+                  'TENDROFORGE_CORS_CREDENTIALS: daría a cualquier sitio acceso con la sesión del usuario')
+        return
+      end if
+    end do
+  end subroutine read_cors
+
+  !> Lista separada por comas de orígenes exactos (`https://app.example.com`, con puerto si no es el
+  !> estándar), o `*`. Se rechaza todo lo demás, incluido "null": lo envían iframes aislados y
+  !> archivos locales, y permitirlo abre la API a cualquiera que los use.
+  subroutine read_origins(name, origins, error)
+    character(len=*), intent(in) :: name
+    type(string_t), allocatable, intent(out) :: origins(:)
+    type(error_t), allocatable, intent(out) :: error
+    character(len=:), allocatable :: text, origin
+    integer :: start, finish
+
+    allocate (origins(0))
+    text = read_text(name, '')
+    start = 1
+    do while (start <= len(text))
+      finish = index(text(start:), ',')
+      if (finish == 0) then
+        finish = len(text) + 1
+      else
+        finish = start + finish - 1
+      end if
+      origin = to_lower(trim(adjustl(text(start:finish - 1))))
+      start = finish + 1
+      if (len(origin) == 0) cycle
+      if (.not. is_origin(origin)) then
+        call fail(error, 'config.invalid', name//' debe listar orígenes como https://app.example.com '// &
+                  '(sin ruta ni barra final), o "*"; se recibió "'//origin//'"')
+        return
+      end if
+      origins = [origins, string_t(origin)]
+    end do
+  end subroutine read_origins
+
+  pure logical function is_origin(text)
+    character(len=*), intent(in) :: text
+    integer :: host
+
+    is_origin = text == '*' .and. len(text) == 1
+    if (is_origin) return
+    host = 0
+    if (index(text, 'http://') == 1) host = 8
+    if (index(text, 'https://') == 1) host = 9
+    if (host == 0 .or. host > len(text)) return
+    ! Nombre o IPv4 con puerto opcional, o IPv6 entre corchetes. Sin usuario, ruta, query ni fragmento.
+    is_origin = verify(text(host:), LOWER_ALPHANUMERIC//'.-:[]') == 0 .and. index(LOWER_ALPHANUMERIC//'[', text(host:host)) > 0
+  end function is_origin
+
+  subroutine read_flag(name, default, value, error)
+    character(len=*), intent(in) :: name
+    logical, intent(in) :: default
+    logical, intent(out) :: value
+    type(error_t), allocatable, intent(out) :: error
+    character(len=:), allocatable :: text
+
+    value = default
+    text = read_text(name, '')
+    if (len(text) == 0) return
+    if (text == 'true' .and. len(text) == 4) then
+      value = .true.
+    else if (text == 'false' .and. len(text) == 5) then
+      value = .false.
+    else
+      call fail(error, 'config.invalid', name//' debe ser true o false; se recibió "'//text//'"')
+    end if
+  end subroutine read_flag
 
   function read_text(name, default) result(value)
     character(len=*), intent(in) :: name, default
