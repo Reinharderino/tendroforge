@@ -16,12 +16,12 @@ module tendroforge_database
   use tendroforge_error, only: error_t, fail
   use tendroforge_health, only: add_readiness_check
   use tendroforge_http, only: request_t, response_t
-  use tendroforge_log, only: log_error
+  use tendroforge_log, only: log_error, log_info
   use tendroforge_text, only: from_c_buffer, from_c_string, string_t, to_text
   implicit none
   private
   public :: sql_params_t, result_t, use_database
-  public :: db_query, db_execute, db_begin, db_commit, db_rollback
+  public :: db_query, db_execute, db_begin, db_commit, db_rollback, run_migrations
 
   integer, parameter :: NOT_IN_TRANSACTION = 0, FAILED_TRANSACTION = 2
   integer, parameter :: INITIAL_PARAMS = 8, INITIAL_BUFFER = 256
@@ -150,15 +150,36 @@ module tendroforge_database
       import :: c_ptr
       type(c_ptr), value :: result
     end function pq_cmd_tuples
+    !> Protocolo simple: admite varias sentencias en un texto, pero no parámetros. Solo para migraciones.
+    type(c_ptr) function pq_exec(connection, sql) bind(C, name='PQexec')
+      import :: c_char, c_ptr
+      type(c_ptr), value :: connection
+      character(kind=c_char), intent(in) :: sql(*)
+    end function pq_exec
+    subroutine pq_finish(connection) bind(C, name='PQfinish')
+      import :: c_ptr
+      type(c_ptr), value :: connection
+    end subroutine pq_finish
+  end interface
+
+  interface
+    !> Aplica las migraciones pendientes de `directory` (implementada en tendroforge_migrations).
+    module subroutine run_migrations(directory, error)
+      character(len=*), intent(in) :: directory
+      type(error_t), allocatable, intent(out) :: error
+    end subroutine run_migrations
   end interface
 
 contains
 
   !> Activa la base si DATABASE_URL está definida; si no, no hace nada. Registra un middleware que
   !> revierte las transacciones que un handler deje abiertas, y la comprobación de /health/ready.
-  subroutine use_database(app, config)
+  !> Después aplica las migraciones pendientes (salvo DATABASE_MIGRATE=false): llámala en main, antes
+  !> de run_server, para que corran una vez en el maestro y no en cada worker.
+  subroutine use_database(app, config, error)
     type(app_t), intent(inout) :: app
     type(config_t), intent(in) :: config
+    type(error_t), allocatable, intent(out) :: error
 
     if (.not. allocated(config%database_url)) return
     if (len(config%database_url) == 0) return
@@ -168,6 +189,9 @@ contains
     configured = .true.
     call app%use(guard_transaction)
     call add_readiness_check(is_reachable)
+    if (config%database_migrate .and. allocated(config%migrations_dir)) then
+      call run_migrations(config%migrations_dir, error)
+    end if
   end subroutine use_database
 
   subroutine db_query(sql, params, result, error)

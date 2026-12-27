@@ -240,6 +240,46 @@ def test_database():
         up.stop()
 
 
+def isolated_database(schema):
+    """URL que trabaja en un esquema propio y recién creado, para no ensuciar la base de pruebas."""
+    url = os.environ["DATABASE_URL"]
+    subprocess.run(["psql", url, "-q", "-v", "ON_ERROR_STOP=1", "-c",
+                    f"drop schema if exists {schema} cascade; create schema {schema}"],
+                   check=True, capture_output=True)
+    return url + ("&" if "?" in url else "?") + "options=-csearch_path%3D" + schema
+
+
+def test_migrations():
+    if "DATABASE_URL" not in os.environ:
+        check("las migraciones necesitan DATABASE_URL", False)
+        return
+    import tempfile
+    url = isolated_database("tf_e2e_migraciones")
+    with tempfile.TemporaryDirectory() as directory:
+        with open(os.path.join(directory, "0001_saludos.sql"), "w") as f:
+            # La pausa asegura que las dos réplicas migren a la vez: sin el lock, una chocaría.
+            f.write("select pg_sleep(1);\n"
+                    "create table saludos (nombre text primary key, veces int not null default 0);\n")
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            replicas = list(pool.map(lambda _: Server(DATABASE_URL=url, MIGRATIONS_DIR=directory), range(2)))
+        check("dos replicas arrancan con las mismas migraciones",
+              all(r.request("GET", "/health/ready")[0].status == 200 for r in replicas))
+        outputs = [r.stop()[2] for r in replicas]
+        check("el advisory lock aplica la migracion una sola vez",
+              sum(out.count("applied migration 0001_saludos.sql") for out in outputs) == 1, outputs)
+
+        with open(os.path.join(directory, "0002_rota.sql"), "w") as f:
+            f.write("create table a_medias (id int);\nesto no es sql;\n")
+        env = {**os.environ, "DATABASE_URL": url, "MIGRATIONS_DIR": directory}
+        bad = subprocess.run([BINARY], env=env, capture_output=True, timeout=20)
+        check("una migracion rota impide arrancar",
+              bad.returncode == 1 and b"migrations.failed" in bad.stdout and b"0002_rota.sql" in bad.stdout, bad)
+        skipped = Server(DATABASE_URL=url, MIGRATIONS_DIR=directory, DATABASE_MIGRATE="false")
+        check("DATABASE_MIGRATE=false no las aplica", skipped.request("GET", "/health/live")[0].status == 200)
+        skipped.stop()
+
+
 def test_startup_errors():
     bad = subprocess.run([BINARY], env={**os.environ, "PORT": "abc"}, capture_output=True, timeout=5)
     check("config invalida no arranca", bad.returncode == 1 and b"PORT" in bad.stdout, bad)
@@ -251,7 +291,8 @@ def test_startup_errors():
     server.stop()
 
 
-for test in (test_requests, test_drain, test_grace, test_workers, test_cors, test_database, test_startup_errors):
+for test in (test_requests, test_drain, test_grace, test_workers, test_cors, test_database, test_migrations,
+             test_startup_errors):
     test()
 print(f"\n{len(failures)} fallidas")
 sys.exit(bool(failures))

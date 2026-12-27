@@ -13,6 +13,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+/* libpq escribe los NOTICE del servidor ("ya existe, se omite") como texto en stderr. Romperían los logs
+ * JSON, y no le dicen nada a quien opera el servicio: se descartan. Los errores llegan por otra vía. */
+static void ignore_notice(void *context, const char *message) { (void)context; (void)message; }
+
 /* Las claves que se dan antes de `dbname` son valores por defecto: la URL puede cambiarlas. */
 PGconn *tendroforge_pg_connect(const char *url, int connect_timeout_s)
 {
@@ -20,7 +24,9 @@ PGconn *tendroforge_pg_connect(const char *url, int connect_timeout_s)
     snprintf(timeout, sizeof timeout, "%d", connect_timeout_s);
     const char *keys[] = {"application_name", "connect_timeout", "dbname", NULL};
     const char *values[] = {"tendroforge", timeout, url, NULL};
-    return PQconnectdbParams(keys, values, 1);
+    PGconn *connection = PQconnectdbParams(keys, values, 1);
+    if (connection != NULL) PQsetNoticeProcessor(connection, ignore_notice, NULL);
+    return connection;
 }
 
 int tendroforge_pg_is_ok(const PGconn *connection) { return PQstatus(connection) == CONNECTION_OK; }

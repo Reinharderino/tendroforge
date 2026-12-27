@@ -39,7 +39,7 @@ Abre <http://localhost:8080> o <http://localhost:8080/api/hello/Ana>.
 Sin Docker, en Ubuntu 24.04:
 
 ```sh
-sudo apt install gfortran libmicrohttpd-dev libpq-dev pipx valgrind
+sudo apt install gfortran libmicrohttpd-dev libpq-dev postgresql-client pipx valgrind
 pipx install fpm==0.14.0
 cd examples/hola && fpm run
 ```
@@ -70,6 +70,8 @@ valgrind en `check.sh` lo detecta.
 | `DATABASE_URL` | vacío (sin base) | `postgresql://usuario@host:5432/base`. Las variables `PG*` de libpq completan lo que falte |
 | `DATABASE_CONNECT_TIMEOUT_S` | `2` | Espera máxima al conectar; menor que el timeout de las sondas |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `5000` | Corta las consultas más largas (`0`: sin límite) |
+| `DATABASE_MIGRATE` | `true` | Aplica las migraciones pendientes al arrancar |
+| `MIGRATIONS_DIR` | `migrations` | Directorio de las migraciones; en la imagen, `/app/migrations` |
 
 Un valor inválido impide arrancar. Los nombres no llevan prefijo, igual que las variables estándar de
 libpq (`PGHOST`, `PGPASSWORD`...). La contraseña conviene darla en `PGPASSWORD` desde un secreto, no
@@ -140,6 +142,24 @@ tabla por consulta y hasta 16 columnas en `select`.
 - Errores con código estable: `db.unique_violation`, `db.foreign_key_violation`, `db.not_null_violation`,
   `db.check_violation`, `db.timeout`, `db.unavailable`, `db.error`...
 - `/health/ready` responde 503 mientras la base no esté disponible.
+
+### Migraciones
+
+Archivos `NNNN_nombre.sql` en `migrations/`, junto a `fpm.toml`. `use_database` los aplica al arrancar,
+en el maestro y antes de lanzar los workers, en orden de versión: cada uno en su transacción, registrado
+en `tendroforge_migrations` con su SHA-256. Un advisory lock evita que dos réplicas migren a la vez.
+
+```
+migrations/
+  0001_crear_productos.sql
+  0002_agregar_precio.sql
+```
+
+El arranque se detiene, con el archivo en el mensaje, si una migración falla (sin dejar nada a medias),
+si una ya aplicada cambió o desapareció, si hay una pendiente con versión menor que otra aplicada o si
+dos archivos comparten versión. Una migración aplicada no se edita: se agrega otra que la corrija.
+`CREATE INDEX CONCURRENTLY` no puede ir en una migración, porque PostgreSQL no lo admite en una
+transacción. Durante las migraciones no rige `DATABASE_STATEMENT_TIMEOUT_MS`.
 
 ### Consultas con lambdas (`.f90f`)
 

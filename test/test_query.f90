@@ -36,7 +36,8 @@ program test_query
   call load_config(config, error)
   if (allocated(error)) error stop 'config'
   if (len(config%database_url) == 0) error stop 'test_query necesita DATABASE_URL (un PostgreSQL de pruebas)'
-  call use_database(app, config)
+  call use_database(app, config, error)
+  if (allocated(error)) error stop 'use_database'
   call test_against_database()
   call finish()
 

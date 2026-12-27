@@ -17,13 +17,18 @@ WORKDIR /src/examples/${APP}
 # Los límites de arreglos se comprueban también en producción: un índice erróneo aborta el
 # proceso (y el orquestador lo reinicia) en lugar de leer memoria ajena.
 RUN fpm install --prefix /out --flag "-O2 -g -fcheck=bounds -fstack-protector-strong" \
- && mv "/out/bin/${APP}" /out/bin/app
+ && mv "/out/bin/${APP}" /out/bin/app \
+ && mkdir -p /out/migrations \
+ && if [ -d migrations ]; then cp -r migrations/. /out/migrations/; fi
 
 FROM ${BASE_IMAGE}
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libgfortran5 libmicrohttpd12t64 libpq5 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/bin/app /usr/local/bin/app
+# MIGRATIONS_DIR vale "migrations" por defecto, relativo a este directorio.
+WORKDIR /app
+COPY --from=build /out/migrations /app/migrations
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/app"]

@@ -28,7 +28,8 @@ program test_transpiled
   call load_config(config, error)
   if (allocated(error)) error stop 'config'
   if (len(config%database_url) == 0) error stop 'test_transpiled necesita DATABASE_URL'
-  call use_database(app, config)
+  call use_database(app, config, error)
+  if (allocated(error)) error stop 'use_database'
   call db_execute('create temp table productos (id serial primary key, nombre text not null, '// &
                   'precio float8 not null)', error=error)
   if (allocated(error)) error stop 'crear tabla'

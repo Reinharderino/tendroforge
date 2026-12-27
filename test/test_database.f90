@@ -24,7 +24,8 @@ program test_database
   if (allocated(error)) error stop 'config'
   if (len(config%database_url) == 0) error stop 'test_database necesita DATABASE_URL (un PostgreSQL de pruebas)'
   config%database_statement_timeout_ms = 300
-  call use_database(app, config)
+  call use_database(app, config, error)
+  if (allocated(error)) error stop 'use_database'
   call register_health(app)
   call app%get('/olvida', forget_transaction)
 

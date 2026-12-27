@@ -43,6 +43,17 @@ maestro cierra su copia del socket, pide a cada worker que termine y lo mata si 
   los constructores de arreglos de tipos con componentes allocatable. Medido con valgrind; afecta a
   todo el código del framework, no solo a la base.
 
+## Migraciones
+
+`run_migrations` vive en un submódulo de `tendroforge_database` (`tendroforge_migrations.f90`): así
+`use_database` puede llamarla sin dependencia circular. El maestro conecta, toma un advisory lock,
+aplica lo pendiente y cierra la conexión antes del `fork`, para que ningún worker la herede. El
+SHA-256 de cada archivo lo calcula PostgreSQL. Los scripts se envían con `PQexec` (protocolo simple),
+que admite varias sentencias por archivo; nunca llevan parámetros.
+
+El submódulo solo usa la API pública del módulo: gfortran da enlace interno a los procedimientos
+privados de un módulo, y un submódulo no puede enlazar con ellos.
+
 ## Query builder
 
 `tendroforge_query` arma SQL con objetos: una tabla extiende `table_t` con sus columnas como componentes,
@@ -108,7 +119,7 @@ src/greetings/
 
 1. **Hecha:** base, HTTP y contenedor.
 2. **En curso.** Hecho: prefork, PostgreSQL (consultas parametrizadas, transacciones, timeouts),
-   query builder y `forge transpile`. Falta: migraciones al arrancar y lectura de JSON.
+   migraciones al arrancar, query builder y `forge transpile`. Falta: lectura de JSON.
 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, login local y OAuth (liboauth2).
 4. Un CRUD completo a mano, como referencia para el generador.
 5. Generador: `new app` y `scaffold <tabla>` a partir del catálogo de PostgreSQL. Incluye contratos

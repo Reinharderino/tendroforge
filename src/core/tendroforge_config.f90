@@ -22,6 +22,8 @@ module tendroforge_config
     character(len=:), allocatable :: database_url  !< vacío: la app no usa base de datos
     integer :: database_connect_timeout_s = 0
     integer :: database_statement_timeout_ms = 0   !< 0: sin límite
+    logical :: database_migrate = .true.
+    character(len=:), allocatable :: migrations_dir
   end type config_t
 
   integer, parameter :: MAX_WORKERS = 256
@@ -65,6 +67,9 @@ contains
     call read_integer('DATABASE_CONNECT_TIMEOUT_S', 2, 2, 60, config%database_connect_timeout_s, error)
     if (allocated(error)) return
     call read_integer('DATABASE_STATEMENT_TIMEOUT_MS', 5000, 0, 3600000, config%database_statement_timeout_ms, error)
+    if (allocated(error)) return
+    call read_flag('DATABASE_MIGRATE', .true., config%database_migrate, error)
+    config%migrations_dir = read_text('MIGRATIONS_DIR', 'migrations')
   end subroutine load_config
 
   subroutine read_cors(config, error)

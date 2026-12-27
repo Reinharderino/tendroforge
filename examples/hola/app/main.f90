@@ -11,7 +11,10 @@ program main
   call load_config(config, error)
   if (.not. allocated(error)) then
     call use_cors(app, config)  ! primero: también cubre lo que corte otro middleware
-    call use_database(app, config)  ! solo si DATABASE_URL está definida
+    ! Solo si DATABASE_URL está definida; aplica las migraciones aquí, en el maestro, antes del fork.
+    call use_database(app, config, error)
+  end if
+  if (.not. allocated(error)) then
     call register_health(app)
     call register_greetings(app)
     call run_server(app, config, error)

@@ -15,7 +15,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Etapa | Estado |
 |---|---|
 | 1. Base, servidor HTTP y contenedor | Hecha |
-| 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | En curso: varios procesos y PostgreSQL hechos; faltan migraciones y JSON |
+| 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | En curso: varios procesos, PostgreSQL y migraciones hechos; falta JSON |
 | 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Pendiente |
 | 4. Un CRUD completo a mano, como referencia | Pendiente |
 | 5. Generador: `new app` y `scaffold <tabla>`, contratos protobuf | Pendiente |
@@ -31,6 +31,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 - Varios procesos (prefork): un worker lento o caído no detiene a los demás, y el maestro lo reemplaza.
 - PostgreSQL: consultas parametrizadas, transacciones, `statement_timeout`, reconexión y `/health/ready`
   que comprueba la base.
+- Migraciones SQL versionadas, aplicadas al arrancar con advisory lock: dos réplicas no migran a la
+  vez, una migración rota o editada impide arrancar y nada queda a medias.
 - Query builder con operadores (`p%precio > minimo .and. p%nombre == busqueda`): los valores son
   parámetros por construcción.
 - Consultas con lambdas en archivos `.f90f` (`from(t)%where(p => p%precio > x)%take(20)`), que
@@ -39,7 +41,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 
 ## Qué se comprobó
 
-- 201 comprobaciones del framework, 14 del transpilador, el test del módulo de ejemplo y 49 de punta a
+- 218 comprobaciones del framework, 14 del transpilador, el test del módulo de ejemplo y 53 de punta a
   punta: todas pasan, sobre la imagen oficial `ubuntu:24.04`.
 - Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers
   con la base activa.
