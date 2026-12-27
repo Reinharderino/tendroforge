@@ -47,12 +47,14 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 - Unas 32.000 peticiones por segundo con un "hola mundo" en el entorno de desarrollo, no en srv1
   (también antes del cambio de nombre).
 - El contenedor corre sin root, con disco de solo lectura y sin privilegios.
+- La CI de GitHub Actions pasa en `main`: PostgreSQL 16 como servicio, pruebas bajo valgrind,
+  `forge transpile --check`, e2e y construcción de la imagen.
 - En srv1 (https://forge.tendrolapio.cl, 1 CPU, 2 workers): reemplaza un worker matado con `kill -9`
   sin cortar el servicio, `docker stop` termina en 0,4 s con código 0 y el contenedor usa 1,4 MiB.
 
 ## Qué falta comprobar
 
-- Despliegue real en Kubernetes y ECS, ejecución de la CI y arquitectura ARM.
+- Despliegue real en Kubernetes y ECS, y arquitectura ARM.
 
 ## Decisiones tomadas
 
