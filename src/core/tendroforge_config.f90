@@ -1,5 +1,6 @@
 !> Configuración por variables de entorno, la forma nativa en Kubernetes y ECS.
 module tendroforge_config
+  use, intrinsic :: iso_c_binding, only: c_int
   use tendroforge_error, only: error_t, fail
   use tendroforge_text, only: to_text
   implicit none
@@ -13,7 +14,16 @@ module tendroforge_config
     integer :: max_connections = 0
     integer :: idle_timeout_s = 0
     integer :: shutdown_grace_s = 0
+    integer :: workers = 0
   end type config_t
+
+  integer, parameter :: MAX_WORKERS = 256
+
+  interface
+    integer(c_int) function tendroforge_cpu_count() bind(C)
+      import :: c_int
+    end function tendroforge_cpu_count
+  end interface
 
 contains
 
@@ -32,6 +42,9 @@ contains
     call read_integer('TENDROFORGE_IDLE_TIMEOUT_S', 30, 1, 3600, config%idle_timeout_s, error)
     if (allocated(error)) return
     call read_integer('TENDROFORGE_SHUTDOWN_GRACE_S', 20, 0, 3600, config%shutdown_grace_s, error)
+    if (allocated(error)) return
+    call read_integer('TENDROFORGE_WORKERS', min(int(tendroforge_cpu_count()), MAX_WORKERS), 1, MAX_WORKERS, &
+                      config%workers, error)
   end subroutine load_config
 
   function read_text(name, default) result(value)

@@ -142,16 +142,82 @@ def test_grace():
     s.close()
 
 
+def workers_of(pid):
+    try:
+        with open(f"/proc/{pid}/task/{pid}/children") as f:
+            return [int(child) for child in f.read().split()]
+    except FileNotFoundError:
+        return []
+
+
+def wait_for(condition, timeout=5):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def answers(server, timeout):
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", server.port, timeout=timeout)
+        c.request("GET", "/health/live")
+        return c.getresponse().status == 200
+    except OSError:
+        return False
+
+
+def test_workers():
+    # Un worker detenido con SIGSTOP equivale a uno ocupado en un handler lento.
+    single = Server(TENDROFORGE_WORKERS="1")
+    wait_for(lambda: len(workers_of(single.process.pid)) == 1)
+    (only,) = workers_of(single.process.pid)
+    os.kill(only, signal.SIGSTOP)
+    check("con un worker, uno bloqueado detiene el servicio", not answers(single, 1))
+    os.kill(only, signal.SIGCONT)
+    single.stop()
+
+    server = Server(TENDROFORGE_WORKERS="3")
+    master = server.process.pid
+    check("lanza los workers pedidos", wait_for(lambda: len(workers_of(master)) == 3), workers_of(master))
+    first = workers_of(master)
+    os.kill(first[0], signal.SIGSTOP)
+    check("un worker bloqueado no detiene a los demás", all(answers(server, 2) for _ in range(20)))
+    os.kill(first[0], signal.SIGCONT)
+
+    os.kill(first[1], signal.SIGKILL)
+    replaced = wait_for(lambda: len(workers_of(master)) == 3 and first[1] not in workers_of(master))
+    check("reemplaza al worker que muere", replaced, workers_of(master))
+    check("y sigue atendiendo", answers(server, 2))
+
+    current = workers_of(master)
+    code, _, out = server.stop()
+    check("SIGTERM apaga al maestro y a los workers", code == 0 and not any(os.path.exists(f"/proc/{p}") for p in current), out)
+    lines = [json.loads(line) for line in out.splitlines()]
+    check("los logs dicen qué proceso escribe", all("pid" in line for line in lines))
+    check("informa la muerte del worker", any(line["message"].startswith(f"worker {first[1]} exited") for line in lines), out)
+
+    orphaned = Server(TENDROFORGE_WORKERS="2")
+    wait_for(lambda: len(workers_of(orphaned.process.pid)) == 2)
+    children = workers_of(orphaned.process.pid)
+    orphaned.process.kill()
+    orphaned.process.communicate(timeout=5)
+    check("si el maestro muere, los workers también", wait_for(lambda: not any(os.path.exists(f"/proc/{p}") for p in children)))
+
+
 def test_startup_errors():
     bad = subprocess.run([BINARY], env={**os.environ, "TENDROFORGE_PORT": "abc"}, capture_output=True, timeout=5)
     check("config invalida no arranca", bad.returncode == 1 and b"TENDROFORGE_PORT" in bad.stdout, bad)
+    bad = subprocess.run([BINARY], env={**os.environ, "TENDROFORGE_WORKERS": "0"}, capture_output=True, timeout=5)
+    check("sin workers no arranca", bad.returncode == 1 and b"TENDROFORGE_WORKERS" in bad.stdout, bad)
     server = Server()
     busy = subprocess.run([BINARY], env={**os.environ, "TENDROFORGE_PORT": str(server.port)}, capture_output=True, timeout=5)
     check("puerto ocupado no arranca", busy.returncode == 1 and b"server.start" in busy.stdout, busy)
     server.stop()
 
 
-for test in (test_requests, test_drain, test_grace, test_startup_errors):
+for test in (test_requests, test_drain, test_grace, test_workers, test_startup_errors):
     test()
 print(f"\n{len(failures)} fallidas")
 sys.exit(bool(failures))

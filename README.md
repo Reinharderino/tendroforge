@@ -51,7 +51,8 @@ cd examples/hola && fpm run
 | `TENDROFORGE_HOST` | `0.0.0.0` | Dirección IPv4 o IPv6. `127.0.0.1` para desarrollo local, `::` para IPv4 + IPv6 |
 | `TENDROFORGE_PORT` | `8080` | Puerto |
 | `TENDROFORGE_MAX_BODY_BYTES` | `1048576` | Cuerpo máximo; por encima responde 413 |
-| `TENDROFORGE_MAX_CONNECTIONS` | `1000` | Conexiones simultáneas |
+| `TENDROFORGE_WORKERS` | CPUs disponibles | Procesos que atienden peticiones. Fíjalo en contenedores con cuota de CPU: la cuota no reduce las CPUs visibles |
+| `TENDROFORGE_MAX_CONNECTIONS` | `1000` | Conexiones simultáneas, por worker |
 | `TENDROFORGE_IDLE_TIMEOUT_S` | `30` | Cierra conexiones sin actividad |
 | `TENDROFORGE_SHUTDOWN_GRACE_S` | `20` | Tiempo para terminar peticiones al recibir SIGTERM |
 

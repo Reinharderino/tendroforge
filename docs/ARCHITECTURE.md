@@ -6,7 +6,7 @@
 |---|---|
 | `src/core/` | Errores, texto, configuración y logs. No conoce HTTP |
 | `src/http/` | Petición, respuesta, URLs, rutas, middleware y sondas. No conoce sockets |
-| `src/server/` | Servidor embebido. `tendroforge_shim.c` es la frontera con libmicrohttpd |
+| `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
 | `test/`, `scripts/` | Pruebas unitarias, de punta a punta y `check.sh` |
@@ -15,9 +15,23 @@
 Dependencias: `server -> http -> core`, nunca al revés. Las apps solo usan `tendroforge`, salvo el dominio,
 que solo usa `tendroforge_error`.
 
+## Procesos
+
+```
+maestro  abre el puerto, lanza N workers, reemplaza a los que mueren, reenvía SIGTERM
+  ├─ worker 1  libmicrohttpd + la app, un hilo
+  └─ worker N
+```
+
+Los workers comparten el socket de escucha: el kernel entrega cada conexión a uno que esté libre. Un
+worker que muere antes de 1 s espera 1 s antes de volver, para no entrar en un bucle de `fork`. En
+Linux, si el maestro muere de golpe los workers reciben SIGTERM (`PR_SET_PDEATHSIG`). Al apagar, el
+maestro cierra su copia del socket, pide a cada worker que termine y lo mata si no lo hace dentro de
+`TENDROFORGE_SHUTDOWN_GRACE_S` + 5 s.
+
 ## Una petición
 
-1. libmicrohttpd recibe; el shim acumula el cuerpo hasta `TENDROFORGE_MAX_BODY_BYTES`.
+1. libmicrohttpd recibe en un worker; el shim acumula el cuerpo hasta `TENDROFORGE_MAX_BODY_BYTES`.
 2. `tendroforge_dispatch` crea `request_t` y le asigna un id (propio, o el de `X-Request-Id` si es seguro).
 3. `app%handle` valida la URL, recorre el middleware y llama al handler de la ruta.
 4. Se envía la respuesta y se escribe una línea JSON en stdout, sin query string.
@@ -35,7 +49,9 @@ src/greetings/
 ## Decisiones
 
 - **Shim en C.** `MHD_start_daemon` es variádica y no se puede llamar desde Fortran de forma portable.
-- **Un hilo por proceso.** Evita problemas de concurrencia en el runtime de Fortran; se escala con réplicas.
+- **Prefork, un hilo por proceso.** Evita problemas de concurrencia en el runtime de Fortran y aísla
+  los fallos: un worker que cae no se lleva las peticiones de los demás. Cuesta un proceso, ~1 MB y,
+  desde la etapa 2, una conexión a PostgreSQL por worker.
 - **Errores como valores.** `error_t` asignado significa fallo. Los errores de programación (rutas
   duplicadas, índices fuera de rango) abortan el proceso.
 - **Comprobación de arreglos en producción.** Se prefiere reiniciar a leer memoria ajena.
@@ -43,8 +59,9 @@ src/greetings/
 
 ## Límites conocidos
 
-- Un handler lento bloquea a los demás, incluidas las sondas. Hay que resolverlo junto con PostgreSQL:
-  tiempos máximos por consulta y varios procesos por contenedor.
+- Un handler lento ocupa a su worker: con N workers, N peticiones lentas a la vez bloquean el resto,
+  incluidas las sondas. Falta el tiempo máximo por consulta, que llega con PostgreSQL.
+- Los logs de varios procesos comparten stdout. Una línea de más de 4 KiB podría mezclarse con otra.
 - `/health/ready` aún no comprueba dependencias.
 - Hay escape de JSON, pero no lectura de JSON.
 - Sin archivos estáticos, compresión ni subida de archivos.

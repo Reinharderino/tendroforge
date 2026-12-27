@@ -2,23 +2,29 @@
  * Frontera entre libmicrohttpd y Fortran.
  *
  * Existe porque MHD_start_daemon es variádica y Fortran no puede llamarla de forma portable.
- * Aquí solo hay transporte: acumular el cuerpo con límite, señales y envío de la respuesta.
- * Un solo hilo atiende todo: ninguna función necesita bloqueos.
+ * Aquí solo hay transporte y procesos: el socket compartido, los workers, señales, acumular el
+ * cuerpo con límite y enviar la respuesta. Cada proceso tiene un solo hilo: nada necesita bloqueos.
  */
+#define _GNU_SOURCE /* sched_getaffinity */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <microhttpd.h>
 #include <netinet/in.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #ifdef __linux__
+#include <sys/prctl.h>
 #define TENDROFORGE_POLL_MODE MHD_USE_EPOLL
 #else
 #define TENDROFORGE_POLL_MODE MHD_NO_FLAG
@@ -158,36 +164,114 @@ static enum MHD_Result on_request(void *cls, struct MHD_Connection *connection, 
     return dispatch(exchange);
 }
 
-/* ---- Ciclo de vida del servidor ---- */
+/* ---- Procesos: el maestro abre el puerto y mantiene vivos a los workers ---- */
 
-/* Devuelve 0, o un errno. */
-int tendroforge_server_start(const char *host, int port, int max_body_bytes, int max_connections,
-                       int idle_timeout_s)
+void tendroforge_trap_signals(void)
 {
-    struct sockaddr_in ipv4 = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
-    struct sockaddr_in6 ipv6 = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port)};
-    const struct sockaddr *address;
-    unsigned int flags = TENDROFORGE_POLL_MODE;
-
-    if (inet_pton(AF_INET, host, &ipv4.sin_addr) == 1) {
-        address = (const struct sockaddr *)&ipv4;
-    } else if (inet_pton(AF_INET6, host, &ipv6.sin6_addr) == 1) {
-        address = (const struct sockaddr *)&ipv6;
-        flags |= MHD_USE_DUAL_STACK; /* "::" atiende también IPv4 */
-    } else {
-        return EINVAL;
-    }
-
-    max_body = (size_t)max_body_bytes;
     struct sigaction action = {.sa_handler = on_signal};
     sigemptyset(&action.sa_mask);
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);
     signal(SIGPIPE, SIG_IGN);
+}
 
+/* Abre el socket que comparten los workers: el kernel reparte las conexiones entre los que
+ * esperan, y si uno muere las que están en cola no se pierden. Devuelve el descriptor, o -errno. */
+int tendroforge_listen(const char *host, int port)
+{
+    struct sockaddr_in ipv4 = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
+    struct sockaddr_in6 ipv6 = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port)};
+    const struct sockaddr *address;
+    socklen_t length;
+    int on = 1, off = 0;
+
+    if (inet_pton(AF_INET, host, &ipv4.sin_addr) == 1) {
+        address = (const struct sockaddr *)&ipv4;
+        length = sizeof ipv4;
+    } else if (inet_pton(AF_INET6, host, &ipv6.sin6_addr) == 1) {
+        address = (const struct sockaddr *)&ipv6;
+        length = sizeof ipv6;
+    } else {
+        return -EINVAL;
+    }
+
+    int listener = socket(address->sa_family, SOCK_STREAM, 0);
+    if (listener < 0) return -errno;
+    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    if (address->sa_family == AF_INET6) {
+        setsockopt(listener, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off); /* "::" atiende también IPv4 */
+    }
+    /* No bloqueante: varios workers despiertan con la misma conexión y solo uno la acepta. */
+    if (fcntl(listener, F_SETFL, fcntl(listener, F_GETFL) | O_NONBLOCK) != 0 ||
+        bind(listener, address, length) != 0 || listen(listener, SOMAXCONN) != 0) {
+        int code = errno;
+        close(listener);
+        return -code;
+    }
+    return listener;
+}
+
+/* Devuelve 0 en el worker, su pid en el maestro, o -errno. */
+int tendroforge_spawn_worker(void)
+{
+    pid_t parent = getpid();
+    pid_t pid = fork();
+    if (pid < 0) return -errno;
+#ifdef __linux__
+    if (pid == 0) {
+        /* Si el maestro muere de golpe, el worker se apaga en vez de quedar huérfano. */
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() != parent) stop_requested = 1;
+    }
+#else
+    (void)parent;
+#endif
+    return (int)pid;
+}
+
+/* Recoge un worker terminado sin esperar. Devuelve su pid, o 0 si no hay ninguno; en `status`
+ * deja el código de salida, o 128 + la señal que lo mató, como hace la shell. */
+int tendroforge_reap_worker(int *status)
+{
+    int raw;
+    pid_t pid = waitpid(-1, &raw, WNOHANG);
+    if (pid <= 0) return 0;
+    *status = WIFEXITED(raw) ? WEXITSTATUS(raw) : 128 + WTERMSIG(raw);
+    return (int)pid;
+}
+
+void tendroforge_stop_worker(int pid, int force) { kill((pid_t)pid, force ? SIGKILL : SIGTERM); }
+
+void tendroforge_close_socket(int socket) { close(socket); }
+
+/* CPUs que este proceso puede usar. Respeta cpusets, pero no las cuotas de cgroups. */
+int tendroforge_cpu_count(void)
+{
+#ifdef __linux__
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof set, &set) == 0) return CPU_COUNT(&set);
+#endif
+    long online = sysconf(_SC_NPROCESSORS_ONLN);
+    return online > 0 ? (int)online : 1;
+}
+
+void tendroforge_sleep_ms(int milliseconds)
+{
+    struct timespec pause = {.tv_sec = milliseconds / 1000, .tv_nsec = (milliseconds % 1000) * 1000000L};
+    nanosleep(&pause, NULL); /* una señal la corta antes: así el maestro reacciona al instante */
+}
+
+int tendroforge_process_id(void) { return (int)getpid(); }
+
+/* ---- Servidor HTTP de cada worker ---- */
+
+/* Devuelve 0, o un errno. */
+int tendroforge_server_start(int listener, int max_body_bytes, int max_connections, int idle_timeout_s)
+{
+    max_body = (size_t)max_body_bytes;
     errno = 0;
-    server = MHD_start_daemon(flags, (uint16_t)port, NULL, NULL, on_request, NULL,
-                              MHD_OPTION_SOCK_ADDR, address,
+    server = MHD_start_daemon(TENDROFORGE_POLL_MODE, 0, NULL, NULL, on_request, NULL,
+                              MHD_OPTION_LISTEN_SOCKET, (MHD_socket)listener,
                               MHD_OPTION_CONNECTION_LIMIT, (unsigned int)max_connections,
                               MHD_OPTION_CONNECTION_TIMEOUT, (unsigned int)idle_timeout_s,
                               MHD_OPTION_URI_LOG_CALLBACK, on_target, NULL,
@@ -205,7 +289,8 @@ int tendroforge_server_stop_requested(void) { return stop_requested; }
 
 int tendroforge_server_in_flight(void) { return in_flight; }
 
-/* Deja de aceptar conexiones; las abiertas siguen atendiéndose con tendroforge_server_poll. */
+/* Deja de aceptar conexiones; las abiertas siguen atendiéndose con tendroforge_server_poll.
+ * Cierra solo la copia de este worker: el puerto se cierra cuando todos cerraron la suya. */
 void tendroforge_server_close_listener(void)
 {
     MHD_socket listener = MHD_quiesce_daemon(server);

@@ -15,7 +15,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Etapa | Estado |
 |---|---|
 | 1. Base, servidor HTTP y contenedor | Hecha |
-| 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | Propuesta, por confirmar |
+| 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | En curso: varios procesos hecho |
 | 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Pendiente |
 | 4. Un CRUD completo a mano, como referencia | Pendiente |
 | 5. Generador: `new app` y `scaffold <tabla>` | Pendiente |
@@ -25,20 +25,22 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 - Rutas con parámetros, middleware, formularios y errores en `application/problem+json`.
 - Configuración por variables de entorno `TENDROFORGE_*`, logs JSON y sondas de salud.
 - Apagado ordenado al recibir SIGTERM.
+- Varios procesos (prefork): un worker lento o caído no detiene a los demás, y el maestro lo reemplaza.
 - App de ejemplo en `examples/hola`, con un módulo separado en dominio y HTTP.
 
 ## Qué se comprobó
 
-- 87 comprobaciones del framework, el test del módulo de ejemplo y 30 de punta a punta: todas pasan.
-- Sin fugas de memoria en 160 peticiones con valgrind (medido antes del cambio de nombre).
+- 87 comprobaciones del framework, el test del módulo de ejemplo y 40 de punta a punta: todas pasan,
+  sobre la imagen oficial `ubuntu:24.04`.
+- Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers.
 - Unas 32.000 peticiones por segundo con un "hola mundo" en el entorno de desarrollo, no en srv1
   (también antes del cambio de nombre).
 - El contenedor corre sin root, con disco de solo lectura y sin privilegios.
+- En srv1 (https://forge.tendrolapio.cl, 1 CPU, 2 workers): reemplaza un worker matado con `kill -9`
+  sin cortar el servicio, `docker stop` termina en 0,4 s con código 0 y el contenedor usa 1,4 MiB.
 
 ## Qué falta comprobar
 
-- Construir con la imagen oficial `ubuntu:24.04`; se usó una base equivalente.
-- La prueba en srv1.
 - Despliegue real en Kubernetes y ECS, ejecución de la CI y arquitectura ARM.
 
 ## Decisiones tomadas
@@ -49,6 +51,9 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Servidor | Embebido, con libmicrohttpd; el TLS lo termina el balanceador |
 | Primera base de datos | PostgreSQL |
 | Despliegue | Una imagen por monolito, para Kubernetes o ECS |
+| Concurrencia | Prefork: un maestro y N workers de un hilo |
+| Migraciones | SQL versionado, aplicado al arrancar con un advisory lock |
+| JSON | Parser propio, estricto y con límites |
 
 Propuesto y aún por validar: liboauth2 para OAuth, HTML desde el servidor con htmx para el frontend, y
 código generado en archivos separados de los escritos a mano.
@@ -60,8 +65,8 @@ código generado en archivos separados de los escritos a mano.
 
 ## Límite principal
 
-Cada proceso atiende una petición a la vez: una lenta bloquea a las demás, incluidas las sondas.
-Está previsto resolverlo en la etapa 2.
+Cada worker atiende una petición a la vez: con N workers, N peticiones lentas bloquean el resto. Falta
+el tiempo máximo por consulta, que llega con PostgreSQL.
 
 ## Dónde seguir
 

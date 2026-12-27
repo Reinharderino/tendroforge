@@ -1,4 +1,8 @@
 !> Servidor embebido: conecta libmicrohttpd con la aplicación y gobierna arranque y apagado.
+!>
+!> Modelo prefork: el proceso que llama a `run_server` es el maestro. Abre el puerto, lanza
+!> `config%workers` procesos que atienden peticiones y reemplaza a los que mueren. Un handler lento
+!> ocupa solo a su worker; Fortran nunca corre en más de un hilo.
 module tendroforge_server
   use, intrinsic :: iso_c_binding, only: c_char, c_f_pointer, c_int, c_null_char, c_ptr, c_size_t, &
                                          c_signed_char, c_associated
@@ -14,19 +18,49 @@ module tendroforge_server
   private
   public :: run_server
 
-  integer, parameter :: POLL_MS = 1000, DRAIN_POLL_MS = 50
+  integer, parameter :: POLL_MS = 1000, DRAIN_POLL_MS = 50, SUPERVISE_POLL_MS = 100
+  !> Un worker que muere antes de este plazo espera lo mismo antes de volver: evita un bucle de fork.
+  integer, parameter :: RESPAWN_DELAY_MS = 1000
+  !> Tiempo extra que el maestro concede a los workers por encima de su plazo de gracia.
+  integer, parameter :: SHUTDOWN_MARGIN_S = 5
   integer, parameter :: MAX_REQUEST_ID = 64, RANDOM_ID_BYTES = 16
   character(len=*), parameter :: ID_CHARACTERS = &
     'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.'
 
-  ! El callback de C no recibe contexto; hay un servidor por proceso.
+  ! El callback de C no recibe contexto; hay un servidor por worker.
   type(app_t), pointer :: active_app => null()
 
   interface
-    integer(c_int) function tendroforge_server_start(host, port, max_body, max_connections, idle_timeout_s) bind(C)
+    subroutine tendroforge_trap_signals() bind(C)
+    end subroutine tendroforge_trap_signals
+    integer(c_int) function tendroforge_listen(host, port) bind(C)
       import :: c_char, c_int
       character(kind=c_char), intent(in) :: host(*)
-      integer(c_int), value :: port, max_body, max_connections, idle_timeout_s
+      integer(c_int), value :: port
+    end function tendroforge_listen
+    integer(c_int) function tendroforge_spawn_worker() bind(C)
+      import :: c_int
+    end function tendroforge_spawn_worker
+    integer(c_int) function tendroforge_reap_worker(status) bind(C)
+      import :: c_int
+      integer(c_int), intent(out) :: status
+    end function tendroforge_reap_worker
+    subroutine tendroforge_stop_worker(pid, force) bind(C)
+      import :: c_int
+      integer(c_int), value :: pid, force
+    end subroutine tendroforge_stop_worker
+    subroutine tendroforge_close_socket(socket) bind(C)
+      import :: c_int
+      integer(c_int), value :: socket
+    end subroutine tendroforge_close_socket
+    subroutine tendroforge_sleep_ms(milliseconds) bind(C)
+      import :: c_int
+      integer(c_int), value :: milliseconds
+    end subroutine tendroforge_sleep_ms
+
+    integer(c_int) function tendroforge_server_start(listener, max_body, max_connections, idle_timeout_s) bind(C)
+      import :: c_int
+      integer(c_int), value :: listener, max_body, max_connections, idle_timeout_s
     end function tendroforge_server_start
     integer(c_int) function tendroforge_server_poll(timeout_ms) bind(C)
       import :: c_int
@@ -112,33 +146,130 @@ module tendroforge_server
 
 contains
 
-  !> Bloquea hasta recibir SIGTERM o SIGINT y terminar las peticiones en curso.
+  !> Bloquea hasta recibir SIGTERM o SIGINT y que todos los workers terminen lo que tenían en curso.
   subroutine run_server(app, config, error)
     type(app_t), intent(in), target :: app
     type(config_t), intent(in) :: config
     type(error_t), allocatable, intent(out) :: error
-    integer(c_int) :: status
+    integer(c_int) :: listener
 
     active_app => app
-    status = tendroforge_server_start(config%host//c_null_char, int(config%port, c_int), &
-                                int(config%max_body_bytes, c_int), int(config%max_connections, c_int), &
-                                int(config%idle_timeout_s, c_int))
-    if (status /= 0) then
+    call tendroforge_trap_signals()
+    listener = tendroforge_listen(config%host//c_null_char, int(config%port, c_int))
+    if (listener < 0) then
       call fail(error, 'server.start', 'No se pudo escuchar en '//config%host//':'// &
-                to_text(config%port)//': '//from_c(strerror(status)))
+                to_text(config%port)//': '//from_c(strerror(-listener)))
       return
     end if
-    call log_info('listening on '//config%host//':'//to_text(config%port))
-
-    do while (tendroforge_server_stop_requested() == 0)
-      if (tendroforge_server_poll(POLL_MS) /= 0) cycle
-      call fail(error, 'server.poll', 'El bucle de red falló')
-      exit
-    end do
-    if (.not. allocated(error)) call drain(config%shutdown_grace_s)
-    call tendroforge_server_stop()
+    call log_info('listening on '//config%host//':'//to_text(config%port)//' with '// &
+                  to_text(config%workers)//' workers')
+    call supervise(listener, config)
     call log_info('stopped')
   end subroutine run_server
+
+  !> Mantiene vivos los workers hasta la señal de parada; luego los apaga y espera.
+  subroutine supervise(listener, config)
+    integer(c_int), intent(in) :: listener
+    type(config_t), intent(in) :: config
+    integer(c_int) :: pids(config%workers), pid, status
+    integer(int64) :: started(config%workers), not_before(config%workers), now
+    integer :: slot
+
+    pids = 0
+    not_before = 0
+    do while (tendroforge_server_stop_requested() == 0)
+      call system_clock(now)
+      do slot = 1, size(pids)
+        if (pids(slot) == 0 .and. now >= not_before(slot)) call spawn(slot)
+      end do
+      pid = tendroforge_reap_worker(status)
+      if (pid == 0) then
+        call tendroforge_sleep_ms(int(SUPERVISE_POLL_MS, c_int))
+        cycle
+      end if
+      slot = findloc(pids, pid, 1)
+      if (slot == 0) cycle
+      call log_error('worker '//to_text(int(pid))//' exited with status '//to_text(int(status)))
+      pids(slot) = 0
+      if (elapsed_ms(started(slot)) < RESPAWN_DELAY_MS) not_before(slot) = now + ticks(RESPAWN_DELAY_MS)
+    end do
+
+    call log_info('stopping workers')
+    ! El puerto se cierra cuando lo cierran el maestro y todos los workers.
+    call tendroforge_close_socket(listener)
+    call stop_workers(pids, 1000_int64*(config%shutdown_grace_s + SHUTDOWN_MARGIN_S))
+
+  contains
+
+    subroutine spawn(slot)
+      integer, intent(in) :: slot
+      integer(c_int) :: pid
+
+      pid = tendroforge_spawn_worker()
+      if (pid == 0) call serve(listener, config)
+      if (pid < 0) then
+        call log_error('could not start a worker: '//from_c(strerror(-pid)))
+        not_before(slot) = now + ticks(RESPAWN_DELAY_MS)
+        return
+      end if
+      pids(slot) = pid
+      call system_clock(started(slot))
+    end subroutine spawn
+
+  end subroutine supervise
+
+  !> Pide a cada worker que termine y espera; pasado `limit_ms`, los mata.
+  subroutine stop_workers(pids, limit_ms)
+    integer(c_int), intent(inout) :: pids(:)
+    integer(int64), intent(in) :: limit_ms
+    integer(c_int) :: pid, status
+    integer(int64) :: start
+    integer :: slot
+
+    do slot = 1, size(pids)
+      if (pids(slot) /= 0) call tendroforge_stop_worker(pids(slot), 0_c_int)
+    end do
+    call system_clock(start)
+    do while (any(pids /= 0))
+      pid = tendroforge_reap_worker(status)
+      if (pid /= 0) then
+        where (pids == pid) pids = 0
+        if (status /= 0) call log_error('worker '//to_text(int(pid))//' exited with status '//to_text(int(status)))
+      else if (elapsed_ms(start) < limit_ms) then
+        call tendroforge_sleep_ms(int(SUPERVISE_POLL_MS, c_int))
+      else
+        call log_error('killing '//to_text(count(pids /= 0))//' workers that did not stop in time')
+        do slot = 1, size(pids)
+          if (pids(slot) /= 0) call tendroforge_stop_worker(pids(slot), 1_c_int)
+        end do
+        call system_clock(start)  ! SIGKILL no se puede ignorar; solo falta recogerlos
+      end if
+    end do
+  end subroutine stop_workers
+
+  !> Vida de un worker. Nunca vuelve: el proceso termina aquí.
+  subroutine serve(listener, config)
+    integer(c_int), intent(in) :: listener
+    type(config_t), intent(in) :: config
+    integer(c_int) :: status
+
+    status = tendroforge_server_start(listener, int(config%max_body_bytes, c_int), &
+                                      int(config%max_connections, c_int), int(config%idle_timeout_s, c_int))
+    if (status /= 0) then
+      call log_error('worker could not start: '//from_c(strerror(status)))
+      stop 1, quiet=.true.
+    end if
+    call log_info('worker started')
+    do while (tendroforge_server_stop_requested() == 0)
+      if (tendroforge_server_poll(POLL_MS) /= 0) cycle
+      call log_error('El bucle de red falló')
+      call tendroforge_server_stop()
+      stop 1, quiet=.true.
+    end do
+    call drain(config%shutdown_grace_s)
+    call tendroforge_server_stop()
+    stop 0, quiet=.true.
+  end subroutine serve
 
   subroutine drain(grace_s)
     integer, intent(in) :: grace_s
@@ -257,6 +388,13 @@ contains
       copy(i:i) = characters(i)
     end do
   end function from_buffer
+
+  integer(int64) function ticks(milliseconds)
+    integer, intent(in) :: milliseconds
+    integer(int64) :: rate
+    call system_clock(count_rate=rate)
+    ticks = milliseconds*rate/1000
+  end function ticks
 
   integer(int64) function elapsed_ms(start)
     integer(int64), intent(in) :: start

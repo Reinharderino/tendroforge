@@ -1,6 +1,7 @@
 !> Logs estructurados: una línea JSON por evento en stdout, donde los recogen Kubernetes y ECS.
+!> Maestro y workers comparten stdout; cada línea sale en una sola escritura y lleva el pid.
 module tendroforge_log
-  use, intrinsic :: iso_c_binding, only: c_char
+  use, intrinsic :: iso_c_binding, only: c_char, c_int
   use, intrinsic :: iso_fortran_env, only: output_unit
   use tendroforge_text, only: json_string, to_text
   implicit none
@@ -14,6 +15,9 @@ module tendroforge_log
       import :: c_char
       character(kind=c_char), intent(out) :: text(*)
     end subroutine tendroforge_utc_now
+    integer(c_int) function tendroforge_process_id() bind(C)
+      import :: c_int
+    end function tendroforge_process_id
   end interface
 
 contains
@@ -44,8 +48,8 @@ contains
 
     call tendroforge_utc_now(buffer)
     timestamp = transfer(buffer(:TIMESTAMP_LENGTH), timestamp)
-    write (output_unit, '(a)') '{"time":"'//timestamp//'","level":"'//level//'","message":'// &
-      json_string(message)//fields//'}'
+    write (output_unit, '(a)') '{"time":"'//timestamp//'","level":"'//level//'","pid":'// &
+      to_text(int(tendroforge_process_id()))//',"message":'//json_string(message)//fields//'}'
     flush (output_unit)
   end subroutine write_event
 

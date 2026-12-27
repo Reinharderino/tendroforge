@@ -15,7 +15,10 @@
       "readonlyRootFilesystem": true,
       "stopTimeout": 30,
       "portMappings": [{ "containerPort": 8080, "protocol": "tcp" }],
-      "environment": [{ "name": "TENDROFORGE_SHUTDOWN_GRACE_S", "value": "20" }],
+      "environment": [
+        { "name": "TENDROFORGE_SHUTDOWN_GRACE_S", "value": "20" },
+        { "name": "TENDROFORGE_WORKERS", "value": "2" }
+      ],
       "logConfiguration": {
         "logDriver": "awslogs",
         "options": {
