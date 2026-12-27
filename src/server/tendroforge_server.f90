@@ -155,13 +155,13 @@ contains
 
     active_app => app
     call tendroforge_trap_signals()
-    listener = tendroforge_listen(config%host//c_null_char, int(config%port, c_int))
+    listener = tendroforge_listen(config%bind_address//c_null_char, int(config%port, c_int))
     if (listener < 0) then
-      call fail(error, 'server.start', 'No se pudo escuchar en '//config%host//':'// &
+      call fail(error, 'server.start', 'No se pudo escuchar en '//config%bind_address//':'// &
                 to_text(config%port)//': '//from_c(strerror(-listener)))
       return
     end if
-    call log_info('listening on '//config%host//':'//to_text(config%port)//' with '// &
+    call log_info('listening on '//config%bind_address//':'//to_text(config%port)//' with '// &
                   to_text(config%workers)//' workers')
     call supervise(listener, config)
     call log_info('stopped')

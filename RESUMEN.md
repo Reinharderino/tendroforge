@@ -25,8 +25,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 - Rutas con parámetros, middleware, formularios y errores en `application/problem+json`.
 - `OPTIONS` automático: 204 con `Allow` por ruta, y `OPTIONS *` para el servidor. Pasa por el middleware.
 - CORS opcional para frontends en otro origen (React, Vue...): orígenes exactos, credenciales y
-  preflight, configurado con `TENDROFORGE_CORS_*`.
-- Configuración por variables de entorno `TENDROFORGE_*`, logs JSON y sondas de salud.
+  preflight, configurado con `CORS_*`.
+- Configuración por variables de entorno (`PORT`, `WORKERS`, `CORS_*`...), logs JSON y sondas de salud.
 - Apagado ordenado al recibir SIGTERM.
 - Varios procesos (prefork): un worker lento o caído no detiene a los demás, y el maestro lo reemplaza.
 - App de ejemplo en `examples/hola`, con un módulo separado en dominio y HTTP.

@@ -48,19 +48,20 @@ cd examples/hola && fpm run
 
 | Variable | Defecto | Uso |
 |---|---|---|
-| `TENDROFORGE_HOST` | `0.0.0.0` | Dirección IPv4 o IPv6. `127.0.0.1` para desarrollo local, `::` para IPv4 + IPv6 |
-| `TENDROFORGE_PORT` | `8080` | Puerto |
-| `TENDROFORGE_MAX_BODY_BYTES` | `1048576` | Cuerpo máximo; por encima responde 413 |
-| `TENDROFORGE_WORKERS` | CPUs disponibles | Procesos que atienden peticiones. Fíjalo en contenedores con cuota de CPU: la cuota no reduce las CPUs visibles |
-| `TENDROFORGE_MAX_CONNECTIONS` | `1000` | Conexiones simultáneas, por worker |
-| `TENDROFORGE_IDLE_TIMEOUT_S` | `30` | Cierra conexiones sin actividad |
-| `TENDROFORGE_SHUTDOWN_GRACE_S` | `20` | Tiempo para terminar peticiones al recibir SIGTERM |
-| `TENDROFORGE_CORS_ORIGINS` | vacío (apagado) | Orígenes exactos separados por comas, como `https://app.example.com,http://localhost:5173`, o `*` |
-| `TENDROFORGE_CORS_CREDENTIALS` | `false` | `true` permite cookies y `Authorization` desde esos orígenes. No se combina con `*` |
-| `TENDROFORGE_CORS_HEADERS` | `Content-Type, Authorization, X-Request-Id` | Cabeceras que el frontend puede enviar |
-| `TENDROFORGE_CORS_MAX_AGE_S` | `600` | Segundos que el navegador recuerda un preflight |
+| `BIND_ADDRESS` | `0.0.0.0` | Dirección IPv4 o IPv6. `127.0.0.1` para desarrollo local, `::` para IPv4 + IPv6 |
+| `PORT` | `8080` | Puerto |
+| `MAX_BODY_BYTES` | `1048576` | Cuerpo máximo; por encima responde 413 |
+| `WORKERS` | CPUs disponibles | Procesos que atienden peticiones. Fíjalo en contenedores con cuota de CPU: la cuota no reduce las CPUs visibles |
+| `MAX_CONNECTIONS` | `1000` | Conexiones simultáneas, por worker |
+| `IDLE_TIMEOUT_S` | `30` | Cierra conexiones sin actividad |
+| `SHUTDOWN_GRACE_S` | `20` | Tiempo para terminar peticiones al recibir SIGTERM |
+| `CORS_ORIGINS` | vacío (apagado) | Orígenes exactos separados por comas, como `https://app.example.com,http://localhost:5173`, o `*` |
+| `CORS_CREDENTIALS` | `false` | `true` permite cookies y `Authorization` desde esos orígenes. No se combina con `*` |
+| `CORS_HEADERS` | `Content-Type, Authorization, X-Request-Id` | Cabeceras que el frontend puede enviar |
+| `CORS_MAX_AGE_S` | `600` | Segundos que el navegador recuerda un preflight |
 
-Un valor inválido impide arrancar.
+Un valor inválido impide arrancar. Los nombres no llevan prefijo; la base de datos usará las variables
+estándar de libpq (`PGHOST`, `PGDATABASE`...), que tampoco lo llevan.
 
 ### Frontend en otro origen (React, Vue...)
 

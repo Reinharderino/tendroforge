@@ -8,7 +8,7 @@ module tendroforge_config
   public :: config_t, load_config
 
   type :: config_t
-    character(len=:), allocatable :: host
+    character(len=:), allocatable :: bind_address
     integer :: port = 0
     integer :: max_body_bytes = 0
     integer :: max_connections = 0
@@ -40,18 +40,18 @@ contains
     type(config_t), intent(out) :: config
     type(error_t), allocatable, intent(out) :: error
 
-    config%host = read_text('TENDROFORGE_HOST', '0.0.0.0')
-    call read_integer('TENDROFORGE_PORT', 8080, 1, 65535, config%port, error)
+    config%bind_address = read_text('BIND_ADDRESS', '0.0.0.0')
+    call read_integer('PORT', 8080, 1, 65535, config%port, error)
     if (allocated(error)) return
-    call read_integer('TENDROFORGE_MAX_BODY_BYTES', 1048576, 0, 104857600, config%max_body_bytes, error)
+    call read_integer('MAX_BODY_BYTES', 1048576, 0, 104857600, config%max_body_bytes, error)
     if (allocated(error)) return
-    call read_integer('TENDROFORGE_MAX_CONNECTIONS', 1000, 1, 60000, config%max_connections, error)
+    call read_integer('MAX_CONNECTIONS', 1000, 1, 60000, config%max_connections, error)
     if (allocated(error)) return
-    call read_integer('TENDROFORGE_IDLE_TIMEOUT_S', 30, 1, 3600, config%idle_timeout_s, error)
+    call read_integer('IDLE_TIMEOUT_S', 30, 1, 3600, config%idle_timeout_s, error)
     if (allocated(error)) return
-    call read_integer('TENDROFORGE_SHUTDOWN_GRACE_S', 20, 0, 3600, config%shutdown_grace_s, error)
+    call read_integer('SHUTDOWN_GRACE_S', 20, 0, 3600, config%shutdown_grace_s, error)
     if (allocated(error)) return
-    call read_integer('TENDROFORGE_WORKERS', min(int(tendroforge_cpu_count()), MAX_WORKERS), 1, MAX_WORKERS, &
+    call read_integer('WORKERS', min(int(tendroforge_cpu_count()), MAX_WORKERS), 1, MAX_WORKERS, &
                       config%workers, error)
     if (allocated(error)) return
     call read_cors(config, error)
@@ -62,21 +62,21 @@ contains
     type(error_t), allocatable, intent(out) :: error
     integer :: i
 
-    call read_origins('TENDROFORGE_CORS_ORIGINS', config%cors_origins, error)
+    call read_origins('CORS_ORIGINS', config%cors_origins, error)
     if (allocated(error)) return
-    call read_flag('TENDROFORGE_CORS_CREDENTIALS', .false., config%cors_credentials, error)
+    call read_flag('CORS_CREDENTIALS', .false., config%cors_credentials, error)
     if (allocated(error)) return
-    config%cors_headers = read_text('TENDROFORGE_CORS_HEADERS', DEFAULT_CORS_HEADERS)
+    config%cors_headers = read_text('CORS_HEADERS', DEFAULT_CORS_HEADERS)
     if (verify(config%cors_headers, HEADER_LIST_CHARACTERS) /= 0) then
-      call fail(error, 'config.invalid', 'TENDROFORGE_CORS_HEADERS debe ser una lista de nombres separados por comas')
+      call fail(error, 'config.invalid', 'CORS_HEADERS debe ser una lista de nombres separados por comas')
       return
     end if
-    call read_integer('TENDROFORGE_CORS_MAX_AGE_S', 600, 0, 86400, config%cors_max_age_s, error)
+    call read_integer('CORS_MAX_AGE_S', 600, 0, 86400, config%cors_max_age_s, error)
     if (allocated(error)) return
     do i = 1, size(config%cors_origins)
       if (config%cors_origins(i)%text == '*' .and. config%cors_credentials) then
-        call fail(error, 'config.invalid', 'TENDROFORGE_CORS_ORIGINS="*" no se combina con '// &
-                  'TENDROFORGE_CORS_CREDENTIALS: daría a cualquier sitio acceso con la sesión del usuario')
+        call fail(error, 'config.invalid', 'CORS_ORIGINS="*" no se combina con '// &
+                  'CORS_CREDENTIALS: daría a cualquier sitio acceso con la sesión del usuario')
         return
       end if
     end do

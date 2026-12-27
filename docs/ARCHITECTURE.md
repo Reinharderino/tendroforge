@@ -27,11 +27,11 @@ Los workers comparten el socket de escucha: el kernel entrega cada conexión a u
 worker que muere antes de 1 s espera 1 s antes de volver, para no entrar en un bucle de `fork`. En
 Linux, si el maestro muere de golpe los workers reciben SIGTERM (`PR_SET_PDEATHSIG`). Al apagar, el
 maestro cierra su copia del socket, pide a cada worker que termine y lo mata si no lo hace dentro de
-`TENDROFORGE_SHUTDOWN_GRACE_S` + 5 s.
+`SHUTDOWN_GRACE_S` + 5 s.
 
 ## Una petición
 
-1. libmicrohttpd recibe en un worker; el shim acumula el cuerpo hasta `TENDROFORGE_MAX_BODY_BYTES`.
+1. libmicrohttpd recibe en un worker; el shim acumula el cuerpo hasta `MAX_BODY_BYTES`.
 2. `tendroforge_dispatch` crea `request_t` y le asigna un id (propio, o el de `X-Request-Id` si es seguro).
 3. `app%handle` valida la URL, recorre el middleware y llama al handler de la ruta.
 4. Se envía la respuesta y se escribe una línea JSON en stdout, sin query string.
