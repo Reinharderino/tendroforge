@@ -226,6 +226,20 @@ def test_cors():
     check("comodin con credenciales no arranca", bad.returncode == 1 and b"CORS_ORIGINS" in bad.stdout, bad)
 
 
+def test_database():
+    down = Server(DATABASE_URL="postgresql://nadie@127.0.0.1:1/nada")
+    check("sin base, live sigue en 200", down.request("GET", "/health/live")[0].status == 200)
+    started = time.time()
+    r, body = down.request("GET", "/health/ready")
+    check("sin base, ready responde 503 a tiempo", r.status == 503 and time.time() - started < 3, body)
+    down.stop()
+    check("las pruebas necesitan DATABASE_URL", "DATABASE_URL" in os.environ)
+    if "DATABASE_URL" in os.environ:
+        up = Server()
+        check("con base, ready responde 200", up.request("GET", "/health/ready")[0].status == 200)
+        up.stop()
+
+
 def test_startup_errors():
     bad = subprocess.run([BINARY], env={**os.environ, "PORT": "abc"}, capture_output=True, timeout=5)
     check("config invalida no arranca", bad.returncode == 1 and b"PORT" in bad.stdout, bad)
@@ -237,7 +251,7 @@ def test_startup_errors():
     server.stop()
 
 
-for test in (test_requests, test_drain, test_grace, test_workers, test_cors, test_startup_errors):
+for test in (test_requests, test_drain, test_grace, test_workers, test_cors, test_database, test_startup_errors):
     test()
 print(f"\n{len(failures)} fallidas")
 sys.exit(bool(failures))

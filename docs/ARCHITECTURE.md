@@ -7,12 +7,14 @@
 | `src/core/` | Errores, texto, configuración y logs. No conoce HTTP |
 | `src/http/` | Petición, respuesta, URLs, rutas, middleware, CORS y sondas. No conoce sockets |
 | `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
+| `src/data/` | PostgreSQL. `tendroforge_pg.c` es la frontera con libpq |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
 | `test/`, `scripts/` | Pruebas unitarias, de punta a punta y `check.sh` |
 | `deploy/` | Kubernetes y ECS |
 
-Dependencias: `server -> http -> core`, nunca al revés. Las apps solo usan `tendroforge`, salvo el dominio,
+Dependencias: `server -> http -> core` y `data -> http -> core`, nunca al revés; `data` solo toca `http`
+para registrar su middleware y su sonda. Las apps solo usan `tendroforge`, salvo el dominio,
 que solo usa `tendroforge_error`.
 
 ## Procesos
@@ -28,6 +30,17 @@ worker que muere antes de 1 s espera 1 s antes de volver, para no entrar en un b
 Linux, si el maestro muere de golpe los workers reciben SIGTERM (`PR_SET_PDEATHSIG`). Al apagar, el
 maestro cierra su copia del socket, pide a cada worker que termine y lo mata si no lo hace dentro de
 `SHUTDOWN_GRACE_S` + 5 s.
+
+## Base de datos
+
+- Una conexión por worker, abierta en la primera consulta: nunca en el maestro, porque tras el `fork`
+  la compartirían varios procesos. Al conectar se fija `statement_timeout`.
+- Resultados copiados a Fortran y `PQclear` en el acto: ningún puntero de libpq sale del módulo.
+- Si la conexión se corta, la consulta en curso falla con `db.unavailable` y la siguiente reconecta. No
+  se reintenta sola: la sentencia pudo haberse aplicado antes del corte.
+- Los parámetros se arman con `sql_params_t` y no con `[...]`: gfortran 13 y 14 pierden memoria con
+  los constructores de arreglos de tipos con componentes allocatable. Medido con valgrind; afecta a
+  todo el código del framework, no solo a la base.
 
 ## Una petición
 
@@ -60,9 +73,8 @@ src/greetings/
 ## Límites conocidos
 
 - Un handler lento ocupa a su worker: con N workers, N peticiones lentas a la vez bloquean el resto,
-  incluidas las sondas. Falta el tiempo máximo por consulta, que llega con PostgreSQL.
+  incluidas las sondas. Las consultas tienen tiempo máximo; el código Fortran del handler, no.
 - Los logs de varios procesos comparten stdout. Una línea de más de 4 KiB podría mezclarse con otra.
-- `/health/ready` aún no comprueba dependencias.
 - Hay escape de JSON, pero no lectura de JSON.
 - Sin archivos estáticos, compresión ni subida de archivos.
 - La política CORS es una por proceso: el middleware no recibe contexto. Basta mientras cada proceso

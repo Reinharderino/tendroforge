@@ -37,12 +37,13 @@ Abre <http://localhost:8080> o <http://localhost:8080/api/hello/Ana>.
 Sin Docker, en Ubuntu 24.04:
 
 ```sh
-sudo apt install gfortran libmicrohttpd-dev pipx
+sudo apt install gfortran libmicrohttpd-dev libpq-dev pipx
 pipx install fpm==0.14.0
 cd examples/hola && fpm run
 ```
 
-`scripts/check.sh` ejecuta todas las pruebas: unitarias y de punta a punta contra el binario real.
+`scripts/check.sh` ejecuta todas las pruebas: unitarias y de punta a punta contra el binario real. Necesita
+un PostgreSQL desechable en `DATABASE_URL`; si falta, el script dice cómo levantarlo.
 
 ## Configuración
 
@@ -59,9 +60,13 @@ cd examples/hola && fpm run
 | `CORS_CREDENTIALS` | `false` | `true` permite cookies y `Authorization` desde esos orígenes. No se combina con `*` |
 | `CORS_HEADERS` | `Content-Type, Authorization, X-Request-Id` | Cabeceras que el frontend puede enviar |
 | `CORS_MAX_AGE_S` | `600` | Segundos que el navegador recuerda un preflight |
+| `DATABASE_URL` | vacío (sin base) | `postgresql://usuario@host:5432/base`. Las variables `PG*` de libpq completan lo que falte |
+| `DATABASE_CONNECT_TIMEOUT_S` | `2` | Espera máxima al conectar; menor que el timeout de las sondas |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | `5000` | Corta las consultas más largas (`0`: sin límite) |
 
-Un valor inválido impide arrancar. Los nombres no llevan prefijo; la base de datos usará las variables
-estándar de libpq (`PGHOST`, `PGDATABASE`...), que tampoco lo llevan.
+Un valor inválido impide arrancar. Los nombres no llevan prefijo, igual que las variables estándar de
+libpq (`PGHOST`, `PGPASSWORD`...). La contraseña conviene darla en `PGPASSWORD` desde un secreto, no
+en la URL.
 
 ### Frontend en otro origen (React, Vue...)
 
@@ -75,6 +80,37 @@ call use_cors(app, config)
 Con un origen no permitido, el servidor responde igual pero sin cabeceras CORS, y es el navegador el
 que bloquea la respuesta. Nunca incluyas `null` en la lista: lo envían iframes aislados y archivos
 locales, y abriría la API a cualquiera que los use.
+
+### PostgreSQL
+
+```fortran
+call use_database(app, config)   ! en main, solo actúa si DATABASE_URL está definida
+
+subroutine buscar(request, response)
+  type(request_t), intent(in) :: request
+  type(response_t), intent(inout) :: response
+  type(sql_params_t) :: params
+  type(result_t) :: result
+  type(error_t), allocatable :: error
+
+  call params%add(request%param('id'))
+  call db_query('select nombre, precio from productos where id = $1', params, result, error)
+  if (allocated(error)) then
+    call response%problem(503, 'No se pudo consultar')   ! error%message va al log, no al cliente
+  else if (result%rows() == 0) then
+    call response%problem(404, 'No existe')
+  else
+    call response%json('{"nombre":'//json_string(result%as_text(1, 'nombre'))//'}')
+  end if
+end subroutine buscar
+```
+
+- Los valores van en `sql_params_t`, nunca concatenados en el SQL.
+- Transacciones con `db_begin`, `db_commit` y `db_rollback`. Si un handler deja una abierta, se revierte
+  al terminar la petición y queda en el log. Si algo falló dentro, `db_commit` devuelve `db.rolled_back`.
+- Errores con código estable: `db.unique_violation`, `db.foreign_key_violation`, `db.not_null_violation`,
+  `db.check_violation`, `db.timeout`, `db.unavailable`, `db.error`...
+- `/health/ready` responde 503 mientras la base no esté disponible.
 
 ## Desplegar
 

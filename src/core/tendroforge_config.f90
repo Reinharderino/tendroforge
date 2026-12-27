@@ -19,6 +19,9 @@ module tendroforge_config
     logical :: cors_credentials = .false.
     character(len=:), allocatable :: cors_headers
     integer :: cors_max_age_s = 0
+    character(len=:), allocatable :: database_url  !< vacío: la app no usa base de datos
+    integer :: database_connect_timeout_s = 0
+    integer :: database_statement_timeout_ms = 0   !< 0: sin límite
   end type config_t
 
   integer, parameter :: MAX_WORKERS = 256
@@ -55,6 +58,13 @@ contains
                       config%workers, error)
     if (allocated(error)) return
     call read_cors(config, error)
+    if (allocated(error)) return
+    ! Las variables PG* de libpq completan lo que la URL no diga (PGPASSWORD desde un secreto, por ejemplo).
+    config%database_url = read_text('DATABASE_URL', '')
+    ! Por debajo del timeout de las sondas de Kubernetes, para que /health/ready responda a tiempo.
+    call read_integer('DATABASE_CONNECT_TIMEOUT_S', 2, 2, 60, config%database_connect_timeout_s, error)
+    if (allocated(error)) return
+    call read_integer('DATABASE_STATEMENT_TIMEOUT_MS', 5000, 0, 3600000, config%database_statement_timeout_ms, error)
   end subroutine load_config
 
   subroutine read_cors(config, error)
@@ -110,9 +120,25 @@ contains
                   '(sin ruta ni barra final), o "*"; se recibió "'//origin//'"')
         return
       end if
-      origins = [origins, string_t(origin)]
+      call append_origin(origins, origin)
     end do
   end subroutine read_origins
+
+  !> Sin `[origins, string_t(origin)]`: gfortran pierde memoria con constructores de arreglos de tipos
+  !> con componentes allocatable.
+  subroutine append_origin(origins, origin)
+    type(string_t), allocatable, intent(inout) :: origins(:)
+    character(len=*), intent(in) :: origin
+    type(string_t), allocatable :: grown(:)
+    integer :: i
+
+    allocate (grown(size(origins) + 1))
+    do i = 1, size(origins)
+      call move_alloc(origins(i)%text, grown(i)%text)
+    end do
+    grown(size(grown))%text = origin
+    call move_alloc(grown, origins)
+  end subroutine append_origin
 
   pure logical function is_origin(text)
     character(len=*), intent(in) :: text

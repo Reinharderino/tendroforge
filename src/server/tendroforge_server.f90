@@ -4,8 +4,7 @@
 !> `config%workers` procesos que atienden peticiones y reemplaza a los que mueren. Un handler lento
 !> ocupa solo a su worker; Fortran nunca corre en más de un hilo.
 module tendroforge_server
-  use, intrinsic :: iso_c_binding, only: c_char, c_f_pointer, c_int, c_null_char, c_ptr, c_size_t, &
-                                         c_signed_char, c_associated
+  use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, c_ptr, c_signed_char
   use, intrinsic :: iso_fortran_env, only: int64
   use tendroforge_app, only: app_t
   use tendroforge_config, only: config_t
@@ -13,7 +12,7 @@ module tendroforge_server
   use tendroforge_health, only: is_health_path
   use tendroforge_http, only: new_request, request_t, response_t
   use tendroforge_log, only: log_error, log_info, log_request
-  use tendroforge_text, only: to_text
+  use tendroforge_text, only: from_buffer => from_c_buffer, from_c => from_c_string, to_text
   implicit none
   private
   public :: run_server
@@ -134,10 +133,6 @@ module tendroforge_server
       integer(c_signed_char), intent(out) :: bytes(*)
       integer(c_int), value :: length
     end function tendroforge_random_bytes
-    integer(c_size_t) function strlen(text) bind(C)
-      import :: c_ptr, c_size_t
-      type(c_ptr), value :: text
-    end function strlen
     type(c_ptr) function strerror(code) bind(C)
       import :: c_int, c_ptr
       integer(c_int), value :: code
@@ -367,27 +362,6 @@ contains
     if (tendroforge_random_bytes(bytes, int(RANDOM_ID_BYTES, c_int)) == 0) error stop 'tendroforge: sin aleatoriedad del sistema'
     write (id, '(*(z2.2))') (bytes(i), i=1, RANDOM_ID_BYTES)
   end function random_id
-
-  function from_c(text) result(copy)
-    type(c_ptr), intent(in) :: text
-    character(len=:), allocatable :: copy
-    copy = from_buffer(text, int(strlen(text)))
-  end function from_c
-
-  function from_buffer(data, length) result(copy)
-    type(c_ptr), intent(in) :: data
-    integer, intent(in) :: length
-    character(len=:), allocatable :: copy
-    character(kind=c_char), pointer :: characters(:)
-    integer :: i
-
-    allocate (character(len=length) :: copy)
-    if (length == 0 .or. .not. c_associated(data)) return
-    call c_f_pointer(data, characters, [length])
-    do i = 1, length
-      copy(i:i) = characters(i)
-    end do
-  end function from_buffer
 
   integer(int64) function ticks(milliseconds)
     integer, intent(in) :: milliseconds

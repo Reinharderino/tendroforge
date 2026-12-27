@@ -1,8 +1,9 @@
 !> Texto: conversiones, validación UTF-8 y escapes para JSON y HTML.
 module tendroforge_text
+  use, intrinsic :: iso_c_binding, only: c_associated, c_char, c_f_pointer, c_ptr, c_size_t
   implicit none
   private
-  public :: string_t, to_text, to_lower, json_string, html_escape, is_valid_utf8
+  public :: string_t, to_text, to_lower, json_string, html_escape, is_valid_utf8, from_c_string, from_c_buffer
 
   character(len=*), parameter :: HEX = '0123456789ABCDEF'
   character(len=*), parameter :: JSON_REPLACEMENT = '\uFFFD'
@@ -12,6 +13,13 @@ module tendroforge_text
   type :: string_t
     character(len=:), allocatable :: text
   end type string_t
+
+  interface
+    integer(c_size_t) function strlen(text) bind(C)
+      import :: c_ptr, c_size_t
+      type(c_ptr), value :: text
+    end function strlen
+  end interface
 
 contains
 
@@ -126,5 +134,32 @@ contains
     end do
     is_valid_utf8 = .true.
   end function is_valid_utf8
+
+  !> Copia una cadena de C terminada en nulo.
+  function from_c_string(text) result(copy)
+    type(c_ptr), intent(in) :: text
+    character(len=:), allocatable :: copy
+    if (.not. c_associated(text)) then
+      copy = ''
+      return
+    end if
+    copy = from_c_buffer(text, int(strlen(text)))
+  end function from_c_string
+
+  !> Copia `length` bytes de memoria de C, que pueden incluir nulos.
+  function from_c_buffer(data, length) result(copy)
+    type(c_ptr), intent(in) :: data
+    integer, intent(in) :: length
+    character(len=:), allocatable :: copy
+    character(kind=c_char), pointer :: characters(:)
+    integer :: i
+
+    allocate (character(len=length) :: copy)
+    if (length == 0 .or. .not. c_associated(data)) return
+    call c_f_pointer(data, characters, [length])
+    do i = 1, length
+      copy(i:i) = characters(i)
+    end do
+  end function from_c_buffer
 
 end module tendroforge_text

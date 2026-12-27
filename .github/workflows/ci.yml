@@ -8,9 +8,18 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_PASSWORD: ci}
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 2s --health-retries 15
+    env:
+      DATABASE_URL: postgresql://postgres:ci@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y gfortran libmicrohttpd-dev
+      - run: sudo apt-get update && sudo apt-get install -y gfortran libmicrohttpd-dev libpq-dev
       - run: pipx install fpm==0.14.0
       - run: scripts/check.sh
       - run: docker build -t hola .
