@@ -30,8 +30,9 @@ program test_app
   call expect_status('PUT', '/items/42', 405)
   call expect_status('GET', '/items/%zz', 400)
   call expect_status('GET', '/items/1?q=%', 400)
-  call expect_status('OPTIONS', '*', 400)
+  call expect_status('GET', '*', 400)
   call test_allow_header()
+  call test_options()
   call test_problem_body()
   call test_query()
   call test_request_id()
@@ -125,8 +126,25 @@ contains
   subroutine test_allow_header()
     type(response_t) :: response
     call send('PUT', '/items/42', response)
-    call check_text('405 informa metodos', response%headers%get('Allow'), 'GET, HEAD, DELETE')
+    call check_text('405 informa metodos', response%headers%get('Allow'), 'GET, HEAD, DELETE, OPTIONS')
   end subroutine test_allow_header
+
+  subroutine test_options()
+    type(response_t) :: response
+    call send('OPTIONS', '/items/42', response)
+    call check('OPTIONS responde 204', response%status == 204)
+    call check_text('OPTIONS sin cuerpo', response%body, '')
+    call check_text('OPTIONS informa metodos', response%headers%get('Allow'), 'GET, HEAD, DELETE, OPTIONS')
+    call check('OPTIONS pasa por el middleware', response%headers%has('X-Trace'))
+    call send('OPTIONS', '/items', response)
+    call check_text('OPTIONS de otra ruta', response%headers%get('Allow'), 'POST, OPTIONS')
+    call send('OPTIONS', '/nada', response)
+    call check('OPTIONS de ruta inexistente es 404', response%status == 404)
+    call send('OPTIONS', '*', response)
+    call check('OPTIONS * responde 204', response%status == 204)
+    call check_text('OPTIONS * informa todos los metodos', response%headers%get('Allow'), &
+                    'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS')
+  end subroutine test_options
 
   subroutine test_problem_body()
     type(response_t) :: response

@@ -8,6 +8,9 @@ module tendroforge_app
   private
   public :: app_t, next_t, handler_i, middleware_i
 
+  !> Respuesta a `OPTIONS *`: los métodos que el framework sabe enrutar.
+  character(len=*), parameter :: ALL_METHODS = 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS'
+
   type :: route_t
     character(len=:), allocatable :: method
     type(string_t), allocatable :: segments(:)
@@ -144,7 +147,8 @@ contains
 
     response%content_type = ''
     response%body = ''
-    ok = index(request%path, '/') == 1
+    ! `OPTIONS *` pregunta por el servidor entero (RFC 9110, sección 9.3.7).
+    ok = index(request%path, '/') == 1 .or. is_server_options(request)
     if (ok) call parse_form(request%target(len(request%path) + 2:), request%query, ok)
     if (ok) then
       chain%app => self
@@ -184,6 +188,11 @@ contains
     integer :: i, best
     logical :: ok
 
+    if (is_server_options(request)) then
+      call reply_options(response, ALL_METHODS)
+      return
+    end if
+
     ! Se separa antes de decodificar: un %2F es parte del valor, no un separador.
     raw = split_path(request%path)
     allocate (segments(size(raw)))
@@ -215,9 +224,13 @@ contains
       end do
     end if
 
+    if (len(allowed) > 0) allowed = allowed//', OPTIONS'
+
     if (best > 0) then
       request%params = bind_params(self%routes(best)%segments, segments)
       call self%routes(best)%handler(request, response)
+    else if (len(allowed) > 0 .and. method == 'OPTIONS') then
+      call reply_options(response, allowed)
     else if (len(allowed) > 0) then
       call response%add_header('Allow', allowed)
       call response%problem(405, 'Método no permitido para este recurso')
@@ -225,6 +238,21 @@ contains
       call response%problem(404, 'El recurso no existe')
     end if
   end subroutine dispatch
+
+  pure logical function is_server_options(request)
+    type(request_t), intent(in) :: request
+    ! Se compara también el largo: Fortran ignora los espacios finales.
+    is_server_options = request%method == 'OPTIONS' .and. len(request%target) == 1
+    if (is_server_options) is_server_options = request%target == '*'
+  end function is_server_options
+
+  !> Respuesta automática a OPTIONS. Llega después del middleware, que puede añadir cabeceras (CORS).
+  subroutine reply_options(response, allowed)
+    type(response_t), intent(inout) :: response
+    character(len=*), intent(in) :: allowed
+    response%status = 204
+    call response%add_header('Allow', allowed)
+  end subroutine reply_options
 
   !> "/a/b" -> [a, b]; "/" -> []; "/a/" -> [a, ''].
   function split_path(path) result(segments)
