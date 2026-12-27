@@ -54,8 +54,6 @@ sentencias `x = from(...)...`; el resto del archivo pasa intacto. Dentro de una 
 a ser `tabla%columna`, y usar el parámetro para otra cosa es un error. El `.f90` generado se commitea y
 la CI comprueba que esté al día.
 
-La CI corre las pruebas del framework bajo valgrind y falla ante cualquier fuga.
-
 ## Una petición
 
 1. libmicrohttpd recibe en un worker; el shim acumula el cuerpo hasta `MAX_BODY_BYTES`.
@@ -83,6 +81,14 @@ src/greetings/
   duplicadas, índices fuera de rango) abortan el proceso.
 - **Comprobación de arreglos en producción.** Se prefiere reiniciar a leer memoria ajena.
 - **Imagen Ubuntu 24.04.** Misma versión de compilador y librerías que la CI.
+- **Valgrind en la CI.** gfortran 13 y 14 pierden memoria con constructores de arreglos de tipos con
+  componentes allocatable; las pruebas corren bajo valgrind para que cualquier fuga, conocida o de un
+  compilador nuevo, rompa la CI y no llegue a producción.
+- **Lambdas transpiladas, no interpretadas.** Un intérprete en runtime leería la lambda como texto y
+  volvería a abrir la puerta a concatenar input. `forge transpile` la convierte en Fortran antes de
+  compilar: los valores capturados son variables que el compilador comprueba.
+- **Generados commiteados.** Los `.f90` que salen de un `.f90f` van al repo, para que fpm, el editor y
+  Docker no dependan de la CLI. La CI falla si alguno quedó desfasado.
 
 ## Límites conocidos
 
@@ -94,11 +100,15 @@ src/greetings/
 - La política CORS es una por proceso: el middleware no recibe contexto. Basta mientras cada proceso
   sirva una sola app.
 - `POST /` del ejemplo no tiene protección CSRF; llega con auth y sesiones.
+- Query builder: una tabla por consulta (sin JOIN) y hasta 16 columnas en `select`. Para más, SQL con
+  `db_query` y `sql_params_t`.
+- En un `.f90f`, `from` está reservado: `a = from(b)` siempre se traduce como consulta.
 
 ## Etapas
 
 1. **Hecha:** base, HTTP y contenedor.
-2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, lectura de JSON.
+2. **En curso.** Hecho: prefork, PostgreSQL (consultas parametrizadas, transacciones, timeouts),
+   query builder y `forge transpile`. Falta: migraciones al arrancar y lectura de JSON.
 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, login local y OAuth (liboauth2).
 4. Un CRUD completo a mano, como referencia para el generador.
 5. Generador: `new app` y `scaffold <tabla>` a partir del catálogo de PostgreSQL. Incluye contratos

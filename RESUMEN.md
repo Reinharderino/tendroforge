@@ -39,17 +39,16 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 
 ## Qué se comprobó
 
-- 201 comprobaciones del framework, 14 del transpilador, el test del módulo de ejemplo y 49 de punta a punta: todas pasan,
-  sobre la imagen oficial `ubuntu:24.04`.
-- La CI corre las pruebas del framework bajo valgrind y falla ante cualquier fuga.
+- 201 comprobaciones del framework, 14 del transpilador, el test del módulo de ejemplo y 49 de punta a
+  punta: todas pasan, sobre la imagen oficial `ubuntu:24.04`.
 - Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers
   con la base activa.
 - Unas 32.000 peticiones por segundo con un "hola mundo" en el entorno de desarrollo, no en srv1
   (también antes del cambio de nombre).
 - El contenedor corre sin root, con disco de solo lectura y sin privilegios.
-- La CI de GitHub Actions pasa en `main`: PostgreSQL 16 como servicio, pruebas bajo valgrind,
-  `forge transpile --check`, e2e y construcción de la imagen.
-- En srv1 (https://forge.tendrolapio.cl, 1 CPU, 2 workers): reemplaza un worker matado con `kill -9`
+- La CI de GitHub Actions pasa en `main`: PostgreSQL 16 como servicio, pruebas bajo valgrind (falla
+  ante cualquier fuga), `forge transpile --check`, e2e y construcción de la imagen.
+- En srv1 (https://forge.tendrolapio.cl, 1 CPU, 2 workers, corre `main` sin base de datos): reemplaza un worker matado con `kill -9`
   sin cortar el servicio, `docker stop` termina en 0,4 s con código 0 y el contenedor usa 1,4 MiB.
 
 ## Qué falta comprobar
@@ -67,9 +66,14 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Concurrencia | Prefork: un maestro y N workers de un hilo |
 | Migraciones | SQL versionado, aplicado al arrancar con un advisory lock |
 | JSON | Parser propio, estricto y con límites |
+| Variables de entorno | Sin prefijo (`PORT`, `WORKERS`, `DATABASE_URL`...); `BIND_ADDRESS` en vez de `HOST` |
+| Parámetros SQL | Builder `sql_params_t`, no arreglos `[...]`: gfortran pierde memoria con ellos |
+| Consultas | Query builder con operadores; lambdas `p => ...` en `.f90f` traducidas al compilar, no interpretadas en runtime, para no volver a meter texto |
+| CLI `forge` | En Fortran, en `tools/forge`; los `.f90` generados se commitean y la CI comprueba que estén al día |
+| Protobuf | En la etapa 5, como contrato por entidad que se regenera al cambiarla |
+| Landing | Fuera del repo: vive en srv1; el README la enlaza |
 
-Propuesto y aún por validar: liboauth2 para OAuth, HTML desde el servidor con htmx para el frontend, y
-código generado en archivos separados de los escritos a mano.
+Propuesto y aún por validar: liboauth2 para OAuth y HTML desde el servidor con htmx para el frontend.
 
 ## Pendiente de decidir
 
@@ -85,7 +89,8 @@ consultas a PostgreSQL tienen tiempo máximo (`DATABASE_STATEMENT_TIMEOUT_MS`); 
 no.
 
 gfortran 13 y 14 pierden memoria con constructores de arreglos (`[a, b]`) de tipos con componentes
-allocatable. El framework los evita; el código de las apps también debe hacerlo.
+allocatable. El framework los evita y valgrind en la CI detecta cualquier fuga nueva; el código de las
+apps también debe evitarlos.
 
 ## Dónde seguir
 

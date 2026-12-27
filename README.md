@@ -39,13 +39,18 @@ Abre <http://localhost:8080> o <http://localhost:8080/api/hello/Ana>.
 Sin Docker, en Ubuntu 24.04:
 
 ```sh
-sudo apt install gfortran libmicrohttpd-dev libpq-dev pipx
+sudo apt install gfortran libmicrohttpd-dev libpq-dev pipx valgrind
 pipx install fpm==0.14.0
 cd examples/hola && fpm run
 ```
 
-`scripts/check.sh` ejecuta todas las pruebas: unitarias y de punta a punta contra el binario real. Necesita
-un PostgreSQL desechable en `DATABASE_URL`; si falta, el script dice cómo levantarlo.
+`scripts/check.sh` ejecuta todo lo que corre la CI: pruebas unitarias bajo valgrind, las del transpilador,
+`forge transpile --check` y las de punta a punta contra el binario real. Necesita un PostgreSQL
+desechable en `DATABASE_URL`; si falta, el script dice cómo levantarlo.
+
+gfortran 13 y 14 pierden memoria con constructores de arreglos (`[a, b]`) de tipos con componentes
+allocatable, como `string_t`. El framework los evita y el código de una app también debería hacerlo:
+valgrind en `check.sh` lo detecta.
 
 ## Configuración
 
@@ -126,8 +131,15 @@ call cambios%set(p%precio, 1200.0_real64)
 call db_update(p, cambios, p%id == id, error)   ! la condición es obligatoria
 ```
 
-  Operadores: `==`, `/=`, `<`, `<=`, `>`, `>=`, `.and.`, `.or.`, `.not.`, y `is_null`, `is_not_null`,
-  `like` e `ilike`. Los nombres de tablas y columnas se validan al definirlos y siempre se citan.
+Operadores: `==`, `/=`, `<`, `<=`, `>`, `>=`, `.and.`, `.or.`, `.not.`, y `is_null`, `is_not_null`, `like`
+e `ilike`. Los nombres de tablas y columnas se validan al definirlos y siempre se citan. Por ahora, una
+tabla por consulta y hasta 16 columnas en `select`.
+
+- Transacciones con `db_begin`, `db_commit` y `db_rollback`. Si un handler deja una abierta, se revierte
+  al terminar la petición y queda en el log. Si algo falló dentro, `db_commit` devuelve `db.rolled_back`.
+- Errores con código estable: `db.unique_violation`, `db.foreign_key_violation`, `db.not_null_violation`,
+  `db.check_violation`, `db.timeout`, `db.unavailable`, `db.error`...
+- `/health/ready` responde 503 mientras la base no esté disponible.
 
 ### Consultas con lambdas (`.f90f`)
 
@@ -153,11 +165,6 @@ fpm run forge -- transpile --check ../..    # falla si alguno quedó desfasado (
 ```
 
 El `.f90` generado se commitea, así fpm, el editor y Docker funcionan sin la CLI. Nunca se edita a mano.
-- Transacciones con `db_begin`, `db_commit` y `db_rollback`. Si un handler deja una abierta, se revierte
-  al terminar la petición y queda en el log. Si algo falló dentro, `db_commit` devuelve `db.rolled_back`.
-- Errores con código estable: `db.unique_violation`, `db.foreign_key_violation`, `db.not_null_violation`,
-  `db.check_violation`, `db.timeout`, `db.unavailable`, `db.error`...
-- `/health/ready` responde 503 mientras la base no esté disponible.
 
 ## Desplegar
 
@@ -166,5 +173,9 @@ El `.f90` generado se commitea, así fpm, el editor y Docker funcionan sin la CL
   health check del balanceador a `/health/ready`.
 
 El TLS lo termina el Ingress o el balanceador: el contenedor habla HTTP.
+
+Con base de datos, define `DATABASE_URL` sin contraseña y entrega `PGPASSWORD` desde un Secret de
+Kubernetes o desde Secrets Manager en ECS. Cada worker abre una conexión: réplicas × `WORKERS` debe caber
+en el `max_connections` de PostgreSQL.
 
 El estado del proyecto está en [RESUMEN.md](RESUMEN.md). La arquitectura, las decisiones y lo que falta están en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
