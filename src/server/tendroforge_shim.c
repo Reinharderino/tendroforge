@@ -45,6 +45,7 @@ struct exchange {
     int header_count;
     bool started;
     bool too_large;
+    char client_ip[INET6_ADDRSTRLEN];
 };
 
 /* Implementada en Fortran (tendroforge_server.f90). */
@@ -123,8 +124,25 @@ static enum MHD_Result collect_header(void *cls, enum MHD_ValueKind kind, const 
 }
 
 /* Fortran responde llamando a tendroforge_reply_*; si no lo logra, se cierra la conexión. */
+static void read_client_ip(struct exchange *exchange)
+{
+    const union MHD_ConnectionInfo *info =
+        MHD_get_connection_info(exchange->connection, MHD_CONNECTION_INFO_CLIENT_ADDRESS);
+    exchange->client_ip[0] = '\0';
+    if (info == NULL || info->client_addr == NULL) return;
+    const struct sockaddr *address = info->client_addr;
+    if (address->sa_family == AF_INET) {
+        inet_ntop(AF_INET, &((const struct sockaddr_in *)address)->sin_addr, exchange->client_ip,
+                  sizeof exchange->client_ip);
+    } else if (address->sa_family == AF_INET6) {
+        inet_ntop(AF_INET6, &((const struct sockaddr_in6 *)address)->sin6_addr, exchange->client_ip,
+                  sizeof exchange->client_ip);
+    }
+}
+
 static enum MHD_Result dispatch(struct exchange *exchange)
 {
+    read_client_ip(exchange);
     int total = MHD_get_connection_values(exchange->connection, MHD_HEADER_KIND, NULL, NULL);
     if (total > 0) {
         exchange->headers = calloc((size_t)total, sizeof *exchange->headers);
@@ -307,6 +325,7 @@ const char *tendroforge_request_body(const struct exchange *exchange) { return e
 int tendroforge_request_body_length(const struct exchange *exchange) { return (int)exchange->body_length; }
 int tendroforge_request_too_large(const struct exchange *exchange) { return exchange->too_large; }
 int tendroforge_request_header_count(const struct exchange *exchange) { return exchange->header_count; }
+const char *tendroforge_request_client_ip(const struct exchange *exchange) { return exchange->client_ip; }
 const char *tendroforge_request_header_name(const struct exchange *exchange, int i) { return exchange->headers[i].name; }
 const char *tendroforge_request_header_value(const struct exchange *exchange, int i) { return exchange->headers[i].value; }
 

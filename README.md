@@ -72,6 +72,9 @@ valgrind en `check.sh` lo detecta.
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `5000` | Corta las consultas más largas (`0`: sin límite) |
 | `DATABASE_MIGRATE` | `true` | Aplica las migraciones pendientes al arrancar |
 | `MIGRATIONS_DIR` | `migrations` | Directorio de las migraciones; en la imagen, `/app/migrations` |
+| `SESSION_IDLE_TIMEOUT_S` | `3600` | Una sesión sin uso vence a la hora |
+| `SESSION_MAX_AGE_S` | `43200` | Ninguna sesión dura más de 12 horas |
+| `FORWARDED_IP_HEADER` | vacío | Detrás de un proxy, la cabecera con la IP real (`X-Real-IP`). El proxy debe sobrescribirla siempre |
 
 Un valor inválido impide arrancar. Los nombres no llevan prefijo, igual que las variables estándar de
 libpq (`PGHOST`, `PGPASSWORD`...). La contraseña conviene darla en `PGPASSWORD` desde un secreto, no
@@ -108,6 +111,31 @@ una clave. También están `get_int64`, `get_real`, `get_logical`, `has`, `is_nu
 El parser es estricto: rechaza comas finales, comentarios, `NaN`, ceros a la izquierda, contenido
 después del documento, UTF-8 inválido, `\u0000` y claves duplicadas, y no anida más de 64 niveles. Para
 escribir JSON, `json_string` escapa los textos.
+
+### Usuarios y sesiones
+
+```fortran
+call use_sessions(app, config)   ! en main, después de use_cors y use_database
+
+call create_user(email, password, user_id, error)   ! auth.invalid_email, auth.weak_password, auth.email_taken
+call login(request, response, email, password, error) ! auth.invalid_credentials, auth.throttled
+call logout(request, response)
+call revoke_sessions(user_id, error)                  ! tras cambiar la contraseña, por ejemplo
+
+current_user_id(request)   ! 0 si es anónimo
+has_permission(request, 'productos.editar')
+csrf_token(request)        ! para el campo _csrf de los formularios o la cabecera X-CSRF-Token
+```
+
+- Contraseñas con Argon2id (parámetros de OWASP), de al menos 12 caracteres. Si cambian los parámetros,
+  el hash se rehace en el siguiente login.
+- La sesión es un token de 256 bits en la cookie `__Host-tf_session` (HttpOnly, Secure, SameSite=Lax);
+  la base guarda solo su SHA-256. Vence por inactividad y por edad, cambia en cada login y se invalida al
+  instante con logout, `revoke_sessions` o deshabilitando al usuario.
+- En POST, PUT, PATCH y DELETE con sesión se exige el token CSRF; y siempre se rechaza un `Origin` de otro
+  sitio que no esté en `CORS_ORIGINS`.
+- El login responde igual, y en el mismo tiempo, exista o no la cuenta. 5 fallos por email o 20 por IP
+  en 15 minutos la bloquean 15 minutos; el bloqueo por email aplica aunque la cuenta no exista.
 
 ### Frontend en otro origen (React, Vue...)
 

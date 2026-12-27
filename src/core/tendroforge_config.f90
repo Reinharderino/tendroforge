@@ -24,6 +24,9 @@ module tendroforge_config
     integer :: database_statement_timeout_ms = 0   !< 0: sin límite
     logical :: database_migrate = .true.
     character(len=:), allocatable :: migrations_dir
+    integer :: session_idle_timeout_s = 0
+    integer :: session_max_age_s = 0
+    character(len=:), allocatable :: forwarded_ip_header  !< vacío: la IP es la del socket
   end type config_t
 
   integer, parameter :: MAX_WORKERS = 256
@@ -70,6 +73,16 @@ contains
     if (allocated(error)) return
     call read_flag('DATABASE_MIGRATE', .true., config%database_migrate, error)
     config%migrations_dir = read_text('MIGRATIONS_DIR', 'migrations')
+    if (allocated(error)) return
+    call read_integer('SESSION_IDLE_TIMEOUT_S', 3600, 60, 2592000, config%session_idle_timeout_s, error)
+    if (allocated(error)) return
+    call read_integer('SESSION_MAX_AGE_S', 43200, 60, 31536000, config%session_max_age_s, error)
+    if (allocated(error)) return
+    config%forwarded_ip_header = read_text('FORWARDED_IP_HEADER', '')
+    if (verify(config%forwarded_ip_header, HEADER_LIST_CHARACTERS(:63)) /= 0 .or. &
+        index(config%forwarded_ip_header, ',') > 0) then
+      call fail(error, 'config.invalid', 'FORWARDED_IP_HEADER debe ser un nombre de cabecera, como X-Real-IP')
+    end if
   end subroutine load_config
 
   subroutine read_cors(config, error)

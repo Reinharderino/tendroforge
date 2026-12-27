@@ -16,7 +16,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 |---|---|
 | 1. Base, servidor HTTP y contenedor | Hecha |
 | 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | Hecha |
-| 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Pendiente |
+| 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | En curso: usuarios, sesiones y CSRF hechos |
 | 4. Un CRUD completo a mano, como referencia | Pendiente |
 | 5. Generador: `new app` y `scaffold <tabla>`, contratos protobuf | Pendiente |
 
@@ -39,6 +39,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
   `forge transpile` convierte en llamadas al builder. La CI comprueba que los generados estén al día.
 - Lectura de JSON estricta (RFC 8259) con JSON Pointer: rechaza claves duplicadas, UTF-8 inválido y
   anidamiento de más de 64 niveles. `request%read_json` exige `application/json`.
+- Usuarios con Argon2id, login con límite de intentos y tiempos iguales, sesiones en PostgreSQL
+  (cookie `__Host-`, solo el hash en la base, rotación en cada login) y CSRF con token y `Origin`.
 - App de ejemplo en `examples/hola`, con un módulo separado en dominio y HTTP; responde HTML, formularios
   y JSON (`POST /api/hello`).
 

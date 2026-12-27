@@ -28,6 +28,8 @@ module tendroforge_server
 
   ! El callback de C no recibe contexto; hay un servidor por worker.
   type(app_t), pointer :: active_app => null()
+  character(len=:), allocatable :: forwarded_ip_header  !< cabecera con la IP real, si hay un proxy de confianza
+  character(len=*), parameter :: IP_CHARACTERS = '0123456789abcdefABCDEF.:'
 
   interface
     subroutine tendroforge_trap_signals() bind(C)
@@ -84,6 +86,10 @@ module tendroforge_server
       import :: c_ptr
       type(c_ptr), value :: exchange
     end function tendroforge_request_target
+    type(c_ptr) function tendroforge_request_client_ip(exchange) bind(C)
+      import :: c_ptr
+      type(c_ptr), value :: exchange
+    end function tendroforge_request_client_ip
     type(c_ptr) function tendroforge_request_body(exchange) bind(C)
       import :: c_ptr
       type(c_ptr), value :: exchange
@@ -248,6 +254,7 @@ contains
     type(config_t), intent(in) :: config
     integer(c_int) :: status
 
+    forwarded_ip_header = config%forwarded_ip_header
     status = tendroforge_server_start(listener, int(config%max_body_bytes, c_int), &
                                       int(config%max_connections, c_int), int(config%idle_timeout_s, c_int))
     if (status /= 0) then
@@ -324,7 +331,27 @@ contains
     end do
     request%id = request%header('x-request-id')
     if (.not. is_valid_id(request%id)) request%id = random_id()
+    request%client_ip = from_c(tendroforge_request_client_ip(exchange))
+    if (allocated(forwarded_ip_header)) call use_forwarded_ip(request)
   end function read_request
+
+  !> Detrás de un proxy todas las conexiones llegan desde él. Solo si se configuró FORWARDED_IP_HEADER se
+  !> confía en esa cabecera, que el proxy debe sobrescribir siempre (nginx: X-Real-IP $remote_addr). De
+  !> una lista ("cliente, proxy1") vale la primera; algo que no parece una IP se ignora.
+  subroutine use_forwarded_ip(request)
+    type(request_t), intent(inout) :: request
+    character(len=:), allocatable :: forwarded
+    integer :: comma
+
+    if (len(forwarded_ip_header) == 0) return
+    forwarded = request%header(forwarded_ip_header)
+    comma = index(forwarded, ',')
+    if (comma > 0) forwarded = forwarded(:comma - 1)
+    forwarded = trim(adjustl(forwarded))
+    if (len(forwarded) > 0 .and. len(forwarded) <= 45 .and. verify(forwarded, IP_CHARACTERS) == 0) then
+      request%client_ip = forwarded
+    end if
+  end subroutine use_forwarded_ip
 
   logical function send_response(exchange, response) result(sent)
     type(c_ptr), intent(in) :: exchange

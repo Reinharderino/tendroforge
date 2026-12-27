@@ -53,6 +53,14 @@ más que el JSON original. Las claves duplicadas se detectan al cerrar cada obje
 (merge sort, n log n): compararlas todas contra todas sería cuadrático, y 1 MB alcanza para unas 170 mil
 claves. El acceso es con JSON Pointer.
 
+## Sesiones
+
+`use_sessions` registra un middleware que, en cada petición, busca la sesión por el SHA-256 del token
+de la cookie con una sola consulta (sesión vigente, usuario habilitado y permisos de sus roles) y fija
+`request%user_id`, `request%csrf_token` y `request%permissions`. `last_seen_at` se actualiza como mucho
+una vez por minuto, para no escribir en cada petición. Después aplica CSRF y `Origin` a los métodos que
+escriben. `request%client_ip` sale del socket, o de `FORWARDED_IP_HEADER` si hay un proxy de confianza.
+
 ## Migraciones
 
 `run_migrations` vive en un submódulo de `tendroforge_database` (`tendroforge_migrations.f90`): así
