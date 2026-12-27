@@ -73,4 +73,12 @@ src/greetings/
 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, lectura de JSON.
 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, login local y OAuth (liboauth2).
 4. Un CRUD completo a mano, como referencia para el generador.
-5. Generador: `new app` y `scaffold <tabla>` a partir del catálogo de PostgreSQL.
+5. Generador: `new app` y `scaffold <tabla>` a partir del catálogo de PostgreSQL. Incluye contratos
+   protobuf: de cada entidad sale un `.proto`, y de él los tipos Fortran con codificación binaria y
+   proto3-JSON, servidos como Connect unario sobre HTTP/1.1. gRPC queda fuera porque exige HTTP/2, y
+   libmicrohttpd no lo tiene.
+   - Requisito: al cambiar una entidad de dominio, un comando regenera su `.proto` y el código
+     derivado, y la CI falla si alguno quedó desfasado. Es trabajo de build, no un middleware: cambiar
+     el contrato en caliente rompería a los clientes sin aviso.
+   - Compatibilidad: los cambios que rompen el wire format (renumerar o reutilizar campos) se detectan
+     antes de integrar, por ejemplo con `buf breaking`.

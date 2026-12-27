@@ -18,7 +18,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | En curso: varios procesos hecho |
 | 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Pendiente |
 | 4. Un CRUD completo a mano, como referencia | Pendiente |
-| 5. Generador: `new app` y `scaffold <tabla>` | Pendiente |
+| 5. Generador: `new app` y `scaffold <tabla>`, contratos protobuf | Pendiente |
 
 ## Qué funciona hoy
 
@@ -61,6 +61,8 @@ código generado en archivos separados de los escritos a mano.
 
 ## Pendiente de decidir
 
+- Protobuf (etapa 5): el `.proto` de cada entidad se regenera cuando esta cambia, con un chequeo en la
+  CI. Falta elegir la herramienta de generación (plugin de `protoc` u otra).
 - Licencia del proyecto.
 - Revisión de marca antes de publicar: existen "Tendro" (Noruega) y "Tenderforge", ambos de software.
 
