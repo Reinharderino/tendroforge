@@ -7,12 +7,15 @@
 | `src/core/` | Errores, texto, configuración y logs. No conoce HTTP |
 | `src/http/` | Petición, respuesta, URLs, rutas, middleware, CORS y sondas. No conoce sockets |
 | `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
+| `src/data/` | PostgreSQL y query builder. `tendroforge_pg.c` es la frontera con libpq |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
 | `test/`, `scripts/` | Pruebas unitarias, de punta a punta y `check.sh` |
+| `tools/forge/` | CLI `forge`: `transpile` convierte `.f90f` en `.f90`. Paquete fpm aparte, sin dependencias |
 | `deploy/` | Kubernetes y ECS |
 
-Dependencias: `server -> http -> core`, nunca al revés. Las apps solo usan `tendroforge`, salvo el dominio,
+Dependencias: `server -> http -> core` y `data -> http -> core`, nunca al revés; `data` solo toca `http`
+para registrar su middleware y su sonda. Las apps solo usan `tendroforge`, salvo el dominio,
 que solo usa `tendroforge_error`.
 
 ## Procesos
@@ -27,11 +30,35 @@ Los workers comparten el socket de escucha: el kernel entrega cada conexión a u
 worker que muere antes de 1 s espera 1 s antes de volver, para no entrar en un bucle de `fork`. En
 Linux, si el maestro muere de golpe los workers reciben SIGTERM (`PR_SET_PDEATHSIG`). Al apagar, el
 maestro cierra su copia del socket, pide a cada worker que termine y lo mata si no lo hace dentro de
-`TENDROFORGE_SHUTDOWN_GRACE_S` + 5 s.
+`SHUTDOWN_GRACE_S` + 5 s.
+
+## Base de datos
+
+- Una conexión por worker, abierta en la primera consulta: nunca en el maestro, porque tras el `fork`
+  la compartirían varios procesos. Al conectar se fija `statement_timeout`.
+- Resultados copiados a Fortran y `PQclear` en el acto: ningún puntero de libpq sale del módulo.
+- Si la conexión se corta, la consulta en curso falla con `db.unavailable` y la siguiente reconecta. No
+  se reintenta sola: la sentencia pudo haberse aplicado antes del corte.
+- Los parámetros se arman con `sql_params_t` y no con `[...]`: gfortran 13 y 14 pierden memoria con
+  los constructores de arreglos de tipos con componentes allocatable. Medido con valgrind; afecta a
+  todo el código del framework, no solo a la base.
+
+## Query builder
+
+`tendroforge_query` arma SQL con objetos: una tabla extiende `table_t` con sus columnas como componentes,
+y los operadores sobrecargados (`p%precio > minimo`) producen condiciones que llevan su propio fragmento
+SQL y sus valores. Cada valor queda como marca hasta el final, cuando se numeran `$1`, `$2`... en orden
+de aparición, que es el orden de los parámetros. Así una condición compuesta conserva la numeración.
+`forge transpile` traduce la sintaxis `p => ...` de los `.f90f` a estas llamadas. Solo reescribe las
+sentencias `x = from(...)...`; el resto del archivo pasa intacto. Dentro de una lambda, `p%columna` pasa
+a ser `tabla%columna`, y usar el parámetro para otra cosa es un error. El `.f90` generado se commitea y
+la CI comprueba que esté al día.
+
+La CI corre las pruebas del framework bajo valgrind y falla ante cualquier fuga.
 
 ## Una petición
 
-1. libmicrohttpd recibe en un worker; el shim acumula el cuerpo hasta `TENDROFORGE_MAX_BODY_BYTES`.
+1. libmicrohttpd recibe en un worker; el shim acumula el cuerpo hasta `MAX_BODY_BYTES`.
 2. `tendroforge_dispatch` crea `request_t` y le asigna un id (propio, o el de `X-Request-Id` si es seguro).
 3. `app%handle` valida la URL, recorre el middleware y llama al handler de la ruta.
 4. Se envía la respuesta y se escribe una línea JSON en stdout, sin query string.
@@ -60,9 +87,8 @@ src/greetings/
 ## Límites conocidos
 
 - Un handler lento ocupa a su worker: con N workers, N peticiones lentas a la vez bloquean el resto,
-  incluidas las sondas. Falta el tiempo máximo por consulta, que llega con PostgreSQL.
+  incluidas las sondas. Las consultas tienen tiempo máximo; el código Fortran del handler, no.
 - Los logs de varios procesos comparten stdout. Una línea de más de 4 KiB podría mezclarse con otra.
-- `/health/ready` aún no comprueba dependencias.
 - Hay escape de JSON, pero no lectura de JSON.
 - Sin archivos estáticos, compresión ni subida de archivos.
 - La política CORS es una por proceso: el middleware no recibe contexto. Basta mientras cada proceso

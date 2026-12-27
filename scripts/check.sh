@@ -3,8 +3,23 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Las pruebas de la capa de datos necesitan un PostgreSQL desechable; no se omiten en silencio.
+if [ -z "${DATABASE_URL:-}" ]; then
+  echo "Falta DATABASE_URL. Por ejemplo:" >&2
+  echo "  docker run -d --rm -p 55432:5432 -e POSTGRES_PASSWORD=dev postgres:16" >&2
+  echo "  export DATABASE_URL=postgresql://postgres:dev@127.0.0.1:55432/postgres" >&2
+  exit 1
+fi
+
 FLAGS="-g -Wall -Wextra -Werror -fcheck=all"
-fpm test --flag "$FLAGS"
+# Bajo valgrind: gfortran tiene fugas conocidas con constructores de arreglos (ver docs/ARCHITECTURE.md),
+# y un compilador nuevo podría traer otras. Mejor que lo detecte la CI y no producción.
+VALGRIND="valgrind -q --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=1"
+
+# Los .f90 generados desde .f90f deben estar al día con su fuente.
+(cd tools/forge && fpm test --flag "$FLAGS" --runner "$VALGRIND" && fpm run --flag "$FLAGS" forge -- transpile --check ../..)
+
+fpm test --flag "$FLAGS" --runner "$VALGRIND"
 cd examples/hola
 fpm test --flag "$FLAGS"
 rm -rf /tmp/tendroforge-check

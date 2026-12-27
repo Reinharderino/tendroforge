@@ -8,7 +8,7 @@ module tendroforge_config
   public :: config_t, load_config
 
   type :: config_t
-    character(len=:), allocatable :: host
+    character(len=:), allocatable :: bind_address
     integer :: port = 0
     integer :: max_body_bytes = 0
     integer :: max_connections = 0
@@ -19,6 +19,9 @@ module tendroforge_config
     logical :: cors_credentials = .false.
     character(len=:), allocatable :: cors_headers
     integer :: cors_max_age_s = 0
+    character(len=:), allocatable :: database_url  !< vacío: la app no usa base de datos
+    integer :: database_connect_timeout_s = 0
+    integer :: database_statement_timeout_ms = 0   !< 0: sin límite
   end type config_t
 
   integer, parameter :: MAX_WORKERS = 256
@@ -40,21 +43,28 @@ contains
     type(config_t), intent(out) :: config
     type(error_t), allocatable, intent(out) :: error
 
-    config%host = read_text('TENDROFORGE_HOST', '0.0.0.0')
-    call read_integer('TENDROFORGE_PORT', 8080, 1, 65535, config%port, error)
+    config%bind_address = read_text('BIND_ADDRESS', '0.0.0.0')
+    call read_integer('PORT', 8080, 1, 65535, config%port, error)
     if (allocated(error)) return
-    call read_integer('TENDROFORGE_MAX_BODY_BYTES', 1048576, 0, 104857600, config%max_body_bytes, error)
+    call read_integer('MAX_BODY_BYTES', 1048576, 0, 104857600, config%max_body_bytes, error)
     if (allocated(error)) return
-    call read_integer('TENDROFORGE_MAX_CONNECTIONS', 1000, 1, 60000, config%max_connections, error)
+    call read_integer('MAX_CONNECTIONS', 1000, 1, 60000, config%max_connections, error)
     if (allocated(error)) return
-    call read_integer('TENDROFORGE_IDLE_TIMEOUT_S', 30, 1, 3600, config%idle_timeout_s, error)
+    call read_integer('IDLE_TIMEOUT_S', 30, 1, 3600, config%idle_timeout_s, error)
     if (allocated(error)) return
-    call read_integer('TENDROFORGE_SHUTDOWN_GRACE_S', 20, 0, 3600, config%shutdown_grace_s, error)
+    call read_integer('SHUTDOWN_GRACE_S', 20, 0, 3600, config%shutdown_grace_s, error)
     if (allocated(error)) return
-    call read_integer('TENDROFORGE_WORKERS', min(int(tendroforge_cpu_count()), MAX_WORKERS), 1, MAX_WORKERS, &
+    call read_integer('WORKERS', min(int(tendroforge_cpu_count()), MAX_WORKERS), 1, MAX_WORKERS, &
                       config%workers, error)
     if (allocated(error)) return
     call read_cors(config, error)
+    if (allocated(error)) return
+    ! Las variables PG* de libpq completan lo que la URL no diga (PGPASSWORD desde un secreto, por ejemplo).
+    config%database_url = read_text('DATABASE_URL', '')
+    ! Por debajo del timeout de las sondas de Kubernetes, para que /health/ready responda a tiempo.
+    call read_integer('DATABASE_CONNECT_TIMEOUT_S', 2, 2, 60, config%database_connect_timeout_s, error)
+    if (allocated(error)) return
+    call read_integer('DATABASE_STATEMENT_TIMEOUT_MS', 5000, 0, 3600000, config%database_statement_timeout_ms, error)
   end subroutine load_config
 
   subroutine read_cors(config, error)
@@ -62,21 +72,21 @@ contains
     type(error_t), allocatable, intent(out) :: error
     integer :: i
 
-    call read_origins('TENDROFORGE_CORS_ORIGINS', config%cors_origins, error)
+    call read_origins('CORS_ORIGINS', config%cors_origins, error)
     if (allocated(error)) return
-    call read_flag('TENDROFORGE_CORS_CREDENTIALS', .false., config%cors_credentials, error)
+    call read_flag('CORS_CREDENTIALS', .false., config%cors_credentials, error)
     if (allocated(error)) return
-    config%cors_headers = read_text('TENDROFORGE_CORS_HEADERS', DEFAULT_CORS_HEADERS)
+    config%cors_headers = read_text('CORS_HEADERS', DEFAULT_CORS_HEADERS)
     if (verify(config%cors_headers, HEADER_LIST_CHARACTERS) /= 0) then
-      call fail(error, 'config.invalid', 'TENDROFORGE_CORS_HEADERS debe ser una lista de nombres separados por comas')
+      call fail(error, 'config.invalid', 'CORS_HEADERS debe ser una lista de nombres separados por comas')
       return
     end if
-    call read_integer('TENDROFORGE_CORS_MAX_AGE_S', 600, 0, 86400, config%cors_max_age_s, error)
+    call read_integer('CORS_MAX_AGE_S', 600, 0, 86400, config%cors_max_age_s, error)
     if (allocated(error)) return
     do i = 1, size(config%cors_origins)
       if (config%cors_origins(i)%text == '*' .and. config%cors_credentials) then
-        call fail(error, 'config.invalid', 'TENDROFORGE_CORS_ORIGINS="*" no se combina con '// &
-                  'TENDROFORGE_CORS_CREDENTIALS: daría a cualquier sitio acceso con la sesión del usuario')
+        call fail(error, 'config.invalid', 'CORS_ORIGINS="*" no se combina con '// &
+                  'CORS_CREDENTIALS: daría a cualquier sitio acceso con la sesión del usuario')
         return
       end if
     end do
@@ -110,9 +120,25 @@ contains
                   '(sin ruta ni barra final), o "*"; se recibió "'//origin//'"')
         return
       end if
-      origins = [origins, string_t(origin)]
+      call append_origin(origins, origin)
     end do
   end subroutine read_origins
+
+  !> Sin `[origins, string_t(origin)]`: gfortran pierde memoria con constructores de arreglos de tipos
+  !> con componentes allocatable.
+  subroutine append_origin(origins, origin)
+    type(string_t), allocatable, intent(inout) :: origins(:)
+    character(len=*), intent(in) :: origin
+    type(string_t), allocatable :: grown(:)
+    integer :: i
+
+    allocate (grown(size(origins) + 1))
+    do i = 1, size(origins)
+      call move_alloc(origins(i)%text, grown(i)%text)
+    end do
+    grown(size(grown))%text = origin
+    call move_alloc(grown, origins)
+  end subroutine append_origin
 
   pure logical function is_origin(text)
     character(len=*), intent(in) :: text

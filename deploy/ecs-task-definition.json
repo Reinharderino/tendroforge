@@ -16,8 +16,8 @@
       "stopTimeout": 30,
       "portMappings": [{ "containerPort": 8080, "protocol": "tcp" }],
       "environment": [
-        { "name": "TENDROFORGE_SHUTDOWN_GRACE_S", "value": "20" },
-        { "name": "TENDROFORGE_WORKERS", "value": "2" }
+        { "name": "SHUTDOWN_GRACE_S", "value": "20" },
+        { "name": "WORKERS", "value": "2" }
       ],
       "logConfiguration": {
         "logDriver": "awslogs",

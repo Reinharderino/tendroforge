@@ -26,7 +26,7 @@ class Server:
         self.port = free_port()
         self.process = subprocess.Popen(
             [BINARY], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            env={**os.environ, "TENDROFORGE_PORT": str(self.port), **env})
+            env={**os.environ, "PORT": str(self.port), **env})
         for _ in range(100):
             try:
                 socket.create_connection(("127.0.0.1", self.port), 1).close()
@@ -67,7 +67,7 @@ def read_all(s):
 
 
 def test_requests():
-    server = Server(TENDROFORGE_MAX_BODY_BYTES="1000")
+    server = Server(MAX_BODY_BYTES="1000")
     r, body = server.request("GET", "/api/hello/Jos%C3%A9")
     check("JSON con UTF-8", r.status == 200 and json.loads(body) == {"message": "Hola, José"}, body)
     check("id generado", len(r.getheader("X-Request-Id")) == 32)
@@ -136,7 +136,7 @@ def test_drain():
 
 
 def test_grace():
-    server = Server(TENDROFORGE_SHUTDOWN_GRACE_S="1")
+    server = Server(SHUTDOWN_GRACE_S="1")
     s = server.raw(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\nname")
     time.sleep(0.3)
     code, elapsed, out = server.stop()
@@ -172,7 +172,7 @@ def answers(server, timeout):
 
 def test_workers():
     # Un worker detenido con SIGSTOP equivale a uno ocupado en un handler lento.
-    single = Server(TENDROFORGE_WORKERS="1")
+    single = Server(WORKERS="1")
     wait_for(lambda: len(workers_of(single.process.pid)) == 1)
     (only,) = workers_of(single.process.pid)
     os.kill(only, signal.SIGSTOP)
@@ -180,7 +180,7 @@ def test_workers():
     os.kill(only, signal.SIGCONT)
     single.stop()
 
-    server = Server(TENDROFORGE_WORKERS="3")
+    server = Server(WORKERS="3")
     master = server.process.pid
     check("lanza los workers pedidos", wait_for(lambda: len(workers_of(master)) == 3), workers_of(master))
     first = workers_of(master)
@@ -200,7 +200,7 @@ def test_workers():
     check("los logs dicen qué proceso escribe", all("pid" in line for line in lines))
     check("informa la muerte del worker", any(line["message"].startswith(f"worker {first[1]} exited") for line in lines), out)
 
-    orphaned = Server(TENDROFORGE_WORKERS="2")
+    orphaned = Server(WORKERS="2")
     wait_for(lambda: len(workers_of(orphaned.process.pid)) == 2)
     children = workers_of(orphaned.process.pid)
     orphaned.process.kill()
@@ -210,7 +210,7 @@ def test_workers():
 
 def test_cors():
     front = "http://localhost:5173"
-    server = Server(TENDROFORGE_CORS_ORIGINS=front)
+    server = Server(CORS_ORIGINS=front)
     r, _ = server.request("OPTIONS", "/api/hello/Ana", headers={
         "Origin": front, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "content-type"})
     check("preflight CORS", r.status == 204 and r.getheader("Access-Control-Allow-Origin") == front
@@ -221,23 +221,37 @@ def test_cors():
     r, _ = server.request("GET", "/api/hello/Ana", headers={"Origin": "https://evil.example"})
     check("origen ajeno sin permiso", r.status == 200 and r.getheader("Access-Control-Allow-Origin") is None)
     server.stop()
-    bad = subprocess.run([BINARY], env={**os.environ, "TENDROFORGE_CORS_ORIGINS": "*",
-                                         "TENDROFORGE_CORS_CREDENTIALS": "true"}, capture_output=True, timeout=5)
-    check("comodin con credenciales no arranca", bad.returncode == 1 and b"TENDROFORGE_CORS" in bad.stdout, bad)
+    bad = subprocess.run([BINARY], env={**os.environ, "CORS_ORIGINS": "*",
+                                         "CORS_CREDENTIALS": "true"}, capture_output=True, timeout=5)
+    check("comodin con credenciales no arranca", bad.returncode == 1 and b"CORS_ORIGINS" in bad.stdout, bad)
+
+
+def test_database():
+    down = Server(DATABASE_URL="postgresql://nadie@127.0.0.1:1/nada")
+    check("sin base, live sigue en 200", down.request("GET", "/health/live")[0].status == 200)
+    started = time.time()
+    r, body = down.request("GET", "/health/ready")
+    check("sin base, ready responde 503 a tiempo", r.status == 503 and time.time() - started < 3, body)
+    down.stop()
+    check("las pruebas necesitan DATABASE_URL", "DATABASE_URL" in os.environ)
+    if "DATABASE_URL" in os.environ:
+        up = Server()
+        check("con base, ready responde 200", up.request("GET", "/health/ready")[0].status == 200)
+        up.stop()
 
 
 def test_startup_errors():
-    bad = subprocess.run([BINARY], env={**os.environ, "TENDROFORGE_PORT": "abc"}, capture_output=True, timeout=5)
-    check("config invalida no arranca", bad.returncode == 1 and b"TENDROFORGE_PORT" in bad.stdout, bad)
-    bad = subprocess.run([BINARY], env={**os.environ, "TENDROFORGE_WORKERS": "0"}, capture_output=True, timeout=5)
-    check("sin workers no arranca", bad.returncode == 1 and b"TENDROFORGE_WORKERS" in bad.stdout, bad)
+    bad = subprocess.run([BINARY], env={**os.environ, "PORT": "abc"}, capture_output=True, timeout=5)
+    check("config invalida no arranca", bad.returncode == 1 and b"PORT" in bad.stdout, bad)
+    bad = subprocess.run([BINARY], env={**os.environ, "WORKERS": "0"}, capture_output=True, timeout=5)
+    check("sin workers no arranca", bad.returncode == 1 and b"WORKERS" in bad.stdout, bad)
     server = Server()
-    busy = subprocess.run([BINARY], env={**os.environ, "TENDROFORGE_PORT": str(server.port)}, capture_output=True, timeout=5)
+    busy = subprocess.run([BINARY], env={**os.environ, "PORT": str(server.port)}, capture_output=True, timeout=5)
     check("puerto ocupado no arranca", busy.returncode == 1 and b"server.start" in busy.stdout, busy)
     server.stop()
 
 
-for test in (test_requests, test_drain, test_grace, test_workers, test_cors, test_startup_errors):
+for test in (test_requests, test_drain, test_grace, test_workers, test_cors, test_database, test_startup_errors):
     test()
 print(f"\n{len(failures)} fallidas")
 sys.exit(bool(failures))

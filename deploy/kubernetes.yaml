@@ -12,7 +12,7 @@ spec:
       labels: {app: hola}
     spec:
       automountServiceAccountToken: false
-      # Debe superar la pausa de preStop más TENDROFORGE_SHUTDOWN_GRACE_S.
+      # Debe superar la pausa de preStop más SHUTDOWN_GRACE_S.
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
@@ -24,9 +24,9 @@ spec:
           ports:
             - {name: http, containerPort: 8080}
           env:
-            - {name: TENDROFORGE_SHUTDOWN_GRACE_S, value: "20"}
+            - {name: SHUTDOWN_GRACE_S, value: "20"}
             # La cuota de CPU no cambia las CPUs visibles: sin esto habría un worker por CPU del nodo.
-            - {name: TENDROFORGE_WORKERS, value: "2"}
+            - {name: WORKERS, value: "2"}
           lifecycle:
             preStop:
               # Da tiempo a que el Service deje de enviar tráfico antes de cerrar el puerto.

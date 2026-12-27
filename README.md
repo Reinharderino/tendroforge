@@ -37,30 +37,36 @@ Abre <http://localhost:8080> o <http://localhost:8080/api/hello/Ana>.
 Sin Docker, en Ubuntu 24.04:
 
 ```sh
-sudo apt install gfortran libmicrohttpd-dev pipx
+sudo apt install gfortran libmicrohttpd-dev libpq-dev pipx
 pipx install fpm==0.14.0
 cd examples/hola && fpm run
 ```
 
-`scripts/check.sh` ejecuta todas las pruebas: unitarias y de punta a punta contra el binario real.
+`scripts/check.sh` ejecuta todas las pruebas: unitarias y de punta a punta contra el binario real. Necesita
+un PostgreSQL desechable en `DATABASE_URL`; si falta, el script dice cómo levantarlo.
 
 ## Configuración
 
 | Variable | Defecto | Uso |
 |---|---|---|
-| `TENDROFORGE_HOST` | `0.0.0.0` | Dirección IPv4 o IPv6. `127.0.0.1` para desarrollo local, `::` para IPv4 + IPv6 |
-| `TENDROFORGE_PORT` | `8080` | Puerto |
-| `TENDROFORGE_MAX_BODY_BYTES` | `1048576` | Cuerpo máximo; por encima responde 413 |
-| `TENDROFORGE_WORKERS` | CPUs disponibles | Procesos que atienden peticiones. Fíjalo en contenedores con cuota de CPU: la cuota no reduce las CPUs visibles |
-| `TENDROFORGE_MAX_CONNECTIONS` | `1000` | Conexiones simultáneas, por worker |
-| `TENDROFORGE_IDLE_TIMEOUT_S` | `30` | Cierra conexiones sin actividad |
-| `TENDROFORGE_SHUTDOWN_GRACE_S` | `20` | Tiempo para terminar peticiones al recibir SIGTERM |
-| `TENDROFORGE_CORS_ORIGINS` | vacío (apagado) | Orígenes exactos separados por comas, como `https://app.example.com,http://localhost:5173`, o `*` |
-| `TENDROFORGE_CORS_CREDENTIALS` | `false` | `true` permite cookies y `Authorization` desde esos orígenes. No se combina con `*` |
-| `TENDROFORGE_CORS_HEADERS` | `Content-Type, Authorization, X-Request-Id` | Cabeceras que el frontend puede enviar |
-| `TENDROFORGE_CORS_MAX_AGE_S` | `600` | Segundos que el navegador recuerda un preflight |
+| `BIND_ADDRESS` | `0.0.0.0` | Dirección IPv4 o IPv6. `127.0.0.1` para desarrollo local, `::` para IPv4 + IPv6 |
+| `PORT` | `8080` | Puerto |
+| `MAX_BODY_BYTES` | `1048576` | Cuerpo máximo; por encima responde 413 |
+| `WORKERS` | CPUs disponibles | Procesos que atienden peticiones. Fíjalo en contenedores con cuota de CPU: la cuota no reduce las CPUs visibles |
+| `MAX_CONNECTIONS` | `1000` | Conexiones simultáneas, por worker |
+| `IDLE_TIMEOUT_S` | `30` | Cierra conexiones sin actividad |
+| `SHUTDOWN_GRACE_S` | `20` | Tiempo para terminar peticiones al recibir SIGTERM |
+| `CORS_ORIGINS` | vacío (apagado) | Orígenes exactos separados por comas, como `https://app.example.com,http://localhost:5173`, o `*` |
+| `CORS_CREDENTIALS` | `false` | `true` permite cookies y `Authorization` desde esos orígenes. No se combina con `*` |
+| `CORS_HEADERS` | `Content-Type, Authorization, X-Request-Id` | Cabeceras que el frontend puede enviar |
+| `CORS_MAX_AGE_S` | `600` | Segundos que el navegador recuerda un preflight |
+| `DATABASE_URL` | vacío (sin base) | `postgresql://usuario@host:5432/base`. Las variables `PG*` de libpq completan lo que falte |
+| `DATABASE_CONNECT_TIMEOUT_S` | `2` | Espera máxima al conectar; menor que el timeout de las sondas |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | `5000` | Corta las consultas más largas (`0`: sin límite) |
 
-Un valor inválido impide arrancar.
+Un valor inválido impide arrancar. Los nombres no llevan prefijo, igual que las variables estándar de
+libpq (`PGHOST`, `PGPASSWORD`...). La contraseña conviene darla en `PGPASSWORD` desde un secreto, no
+en la URL.
 
 ### Frontend en otro origen (React, Vue...)
 
@@ -74,6 +80,82 @@ call use_cors(app, config)
 Con un origen no permitido, el servidor responde igual pero sin cabeceras CORS, y es el navegador el
 que bloquea la respuesta. Nunca incluyas `null` en la lista: lo envían iframes aislados y archivos
 locales, y abriría la API a cualquiera que los use.
+
+### PostgreSQL
+
+```fortran
+call use_database(app, config)   ! en main, solo actúa si DATABASE_URL está definida
+
+subroutine buscar(request, response)
+  type(request_t), intent(in) :: request
+  type(response_t), intent(inout) :: response
+  type(sql_params_t) :: params
+  type(result_t) :: result
+  type(error_t), allocatable :: error
+
+  call params%add(request%param('id'))
+  call db_query('select nombre, precio from productos where id = $1', params, result, error)
+  if (allocated(error)) then
+    call response%problem(503, 'No se pudo consultar')   ! error%message va al log, no al cliente
+  else if (result%rows() == 0) then
+    call response%problem(404, 'No existe')
+  else
+    call response%json('{"nombre":'//json_string(result%as_text(1, 'nombre'))//'}')
+  end if
+end subroutine buscar
+```
+
+- Los valores van en `sql_params_t`, nunca concatenados en el SQL.
+- Para consultas de una tabla, prefiere el query builder: no deja texto donde concatenar.
+
+```fortran
+type, extends(table_t) :: productos_t       ! en la etapa 5 lo generará el scaffold
+  type(column_t) :: id, nombre, precio
+end type productos_t
+
+call q%from(p)
+call q%select(p%nombre, p%precio)
+call q%where(p%precio > minimo .and. ilike(p%nombre, '%'//busqueda//'%'))
+call q%order_by(p%precio, descending=.true.)
+call q%limit(20)
+call db_fetch(q, result, error)
+
+call cambios%set(p%precio, 1200.0_real64)
+call db_update(p, cambios, p%id == id, error)   ! la condición es obligatoria
+```
+
+  Operadores: `==`, `/=`, `<`, `<=`, `>`, `>=`, `.and.`, `.or.`, `.not.`, y `is_null`, `is_not_null`,
+  `like` e `ilike`. Los nombres de tablas y columnas se validan al definirlos y siempre se citan.
+
+### Consultas con lambdas (`.f90f`)
+
+En un archivo `.f90f` las consultas se escriben al estilo LINQ, y `forge transpile` genera el `.f90` de
+al lado con las llamadas al builder:
+
+```fortran
+q = from(productos) &
+      %where(p => p%precio > minimo .and. p%nombre == busqueda) &
+      %order_by(p => p%precio, descending) &
+      %select(p => [p%nombre, p%precio]) &
+      %take(20) &
+      %skip(pagina*20)
+```
+
+`minimo`, `busqueda` y `pagina` son variables Fortran corrientes: el compilador las comprueba y viajan
+como parámetros. En un `.f90f`, `from` está reservado.
+
+```sh
+cd tools/forge
+fpm run forge -- transpile ../..            # regenera los .f90
+fpm run forge -- transpile --check ../..    # falla si alguno quedó desfasado (lo corre la CI)
+```
+
+El `.f90` generado se commitea, así fpm, el editor y Docker funcionan sin la CLI. Nunca se edita a mano.
+- Transacciones con `db_begin`, `db_commit` y `db_rollback`. Si un handler deja una abierta, se revierte
+  al terminar la petición y queda en el log. Si algo falló dentro, `db_commit` devuelve `db.rolled_back`.
+- Errores con código estable: `db.unique_violation`, `db.foreign_key_violation`, `db.not_null_violation`,
+  `db.check_violation`, `db.timeout`, `db.unavailable`, `db.error`...
+- `/health/ready` responde 503 mientras la base no esté disponible.
 
 ## Desplegar
 

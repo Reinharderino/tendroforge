@@ -4,7 +4,6 @@ program test_cors
   use tendroforge_config, only: config_t
   use tendroforge_cors, only: use_cors
   use tendroforge_http, only: new_request, request_t, response_t
-  use tendroforge_text, only: string_t
   implicit none
 
   character(len=*), parameter :: FRONT = 'http://localhost:5173'
@@ -17,7 +16,7 @@ program test_cors
   call use_cors(plain, config)
   call test_disabled()
 
-  config%cors_origins = [string_t(FRONT)]
+  call set_origin(FRONT)
   config%cors_headers = 'Content-Type, Authorization'
   config%cors_max_age_s = 600
   call use_cors(app, config)  ! primero: el más externo
@@ -30,11 +29,11 @@ program test_cors
   call test_short_circuit()
 
   ! La política es del proceso: volver a llamar a use_cors la reemplaza.
-  config%cors_origins = [string_t('*')]
+  call set_origin('*')
   call use_cors(wildcard, config)
   call wildcard%get('/items', show_items)
   call test_wildcard()
-  config%cors_origins = [string_t(FRONT)]
+  call set_origin(FRONT)
   config%cors_credentials = .true.
   call use_cors(credentialed, config)
   call credentialed%get('/items', show_items)
@@ -42,6 +41,14 @@ program test_cors
   call finish()
 
 contains
+
+  ! Sin `[string_t(...)]`: gfortran pierde memoria con ese constructor (ver tendroforge_database).
+  subroutine set_origin(origin)
+    character(len=*), intent(in) :: origin
+    if (allocated(config%cors_origins)) deallocate (config%cors_origins)
+    allocate (config%cors_origins(1))
+    config%cors_origins(1)%text = origin
+  end subroutine set_origin
 
   subroutine show_items(request, response)
     type(request_t), intent(in) :: request

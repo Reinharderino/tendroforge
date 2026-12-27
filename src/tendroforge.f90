@@ -3,11 +3,17 @@ module tendroforge
   use tendroforge_app, only: app_t, handler_i, middleware_i, next_t
   use tendroforge_config, only: config_t, load_config
   use tendroforge_cors, only: use_cors
+  use tendroforge_database, only: db_begin, db_commit, db_execute, db_query, db_rollback, result_t, sql_params_t, &
+                                  use_database
   use tendroforge_error, only: error_t, fail
-  use tendroforge_health, only: register_health
+  use tendroforge_health, only: add_readiness_check, register_health
   use tendroforge_http, only: request_t, response_t
   use tendroforge_log, only: log_error, log_info
   use tendroforge_pairs, only: pair_list_t
+  use tendroforge_query, only: changes_t, column_t, condition_t, query_t, table_t, db_delete, db_fetch, db_insert, &
+                               db_update, ilike, is_not_null, is_null, like, operator(==), operator(/=), &
+                               operator(<), operator(<=), operator(>), operator(>=), operator(.and.), &
+                               operator(.or.), operator(.not.)
   use tendroforge_server, only: run_server
   use tendroforge_text, only: html_escape, json_string, to_text
   implicit none

@@ -1,5 +1,5 @@
 !> CORS: deja que un frontend servido desde otro origen (React, Vue, Svelte...) llame a la API desde
-!> el navegador. Lo configura TENDROFORGE_CORS_*; sin orígenes, no hace nada.
+!> el navegador. Lo configuran las variables CORS_*; sin orígenes, no hace nada.
 !>
 !> Nunca rechaza una petición: con un origen no permitido solo omite las cabeceras y es el navegador
 !> el que bloquea la respuesta. Así no rompe formularios del mismo sitio, que también envían Origin.
