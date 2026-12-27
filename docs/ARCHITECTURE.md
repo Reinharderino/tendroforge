@@ -61,6 +61,11 @@ aplica lo pendiente y cierra la conexión antes del `fork`, para que ningún wor
 SHA-256 de cada archivo lo calcula PostgreSQL. Los scripts se envían con `PQexec` (protocolo simple),
 que admite varias sentencias por archivo; nunca llevan parámetros.
 
+Hay dos fuentes con el mismo motor: las migraciones del framework (`tendroforge_schema`, SQL embebido
+en el binario, registradas en `tendroforge_framework_migrations`) y las de la app (archivos, registradas
+en `tendroforge_migrations`). Primero van las del framework, porque la app puede referenciar sus tablas.
+Las tablas del framework llevan el prefijo `tf_`.
+
 El submódulo solo usa la API pública del módulo: gfortran da enlace interno a los procedimientos
 privados de un módulo, y un submódulo no puede enlazar con ellos.
 

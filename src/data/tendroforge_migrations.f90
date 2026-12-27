@@ -10,15 +10,18 @@
 !> versión menor que otra ya aplicada, o si dos archivos comparten versión: arrancar con un esquema
 !> distinto del que el código espera es peor que no arrancar.
 submodule(tendroforge_database) tendroforge_migrations
+  use tendroforge_schema, only: framework_migration, framework_migration_count
   implicit none
 
   !> Clave del advisory lock: cualquier número fijo sirve mientras nadie más lo use.
   character(len=*), parameter :: LOCK_KEY = '7365827301'
   character(len=*), parameter :: NAME_CHARACTERS = 'abcdefghijklmnopqrstuvwxyz0123456789_'
+  character(len=*), parameter :: FRAMEWORK_TABLE = 'tendroforge_framework_migrations'
+  character(len=*), parameter :: APP_TABLE = 'tendroforge_migrations'
 
   type :: migration_t
     integer(int64) :: version = 0
-    character(len=:), allocatable :: name
+    character(len=:), allocatable :: name, script
   end type migration_t
 
   interface
@@ -37,13 +40,13 @@ contains
   module subroutine run_migrations(directory, error)
     character(len=*), intent(in) :: directory
     type(error_t), allocatable, intent(out) :: error
-    type(migration_t), allocatable :: files(:)
+    type(migration_t), allocatable :: files(:), builtin(:)
     type(error_t), allocatable :: ignored
 
     allocate (files(0))  ! sin esto gfortran avisa (en falso) que el descriptor puede no estar inicializado
     call list_migrations(directory, files, error)
     if (allocated(error)) return
-    if (size(files) == 0) return
+    call framework_migrations(builtin)
 
     ! db_execute conecta si hace falta. Una migración puede tardar más que una consulta de la app
     ! (crear un índice, por ejemplo): sin límite de tiempo mientras dure.
@@ -52,10 +55,22 @@ contains
     call db_execute('SET statement_timeout = 0', error=error)
     if (allocated(error)) return
     call db_execute('SELECT pg_advisory_lock('//LOCK_KEY//')', error=error)
-    if (.not. allocated(error)) call apply_pending(directory, files, error)
+    ! Primero el esquema del framework: las tablas de la app pueden referenciar tf_users.
+    if (.not. allocated(error)) call apply_pending('el framework', FRAMEWORK_TABLE, builtin, error)
+    if (.not. allocated(error)) call apply_pending(directory, APP_TABLE, files, error)
     call db_execute('SELECT pg_advisory_unlock('//LOCK_KEY//')', error=ignored)
     call disconnect()
   end subroutine run_migrations
+
+  subroutine framework_migrations(builtin)
+    type(migration_t), allocatable, intent(out) :: builtin(:)
+    integer :: i
+
+    allocate (builtin(framework_migration_count()))
+    do i = 1, size(builtin)
+      call framework_migration(i, builtin(i)%version, builtin(i)%name, builtin(i)%script)
+    end do
+  end subroutine framework_migrations
 
   !> Cierra la conexión del maestro; los workers abren la suya en la primera consulta.
   subroutine disconnect()
@@ -64,21 +79,21 @@ contains
     connection = c_null_ptr
   end subroutine disconnect
 
-  subroutine apply_pending(directory, files, error)
-    character(len=*), intent(in) :: directory
+  subroutine apply_pending(source, table, files, error)
+    character(len=*), intent(in) :: source, table
     type(migration_t), intent(in) :: files(:)
     type(error_t), allocatable, intent(out) :: error
     type(result_t) :: applied
-    character(len=:), allocatable :: script, checksum
+    character(len=:), allocatable :: checksum
     integer(int64) :: newest
     integer :: i, row
     logical :: found
 
-    call db_execute('CREATE TABLE IF NOT EXISTS tendroforge_migrations (version bigint PRIMARY KEY, '// &
+    call db_execute('CREATE TABLE IF NOT EXISTS '//table//' (version bigint PRIMARY KEY, '// &
                     'name text NOT NULL, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())', &
                     error=error)
     if (allocated(error)) return
-    call db_query('SELECT version, name, checksum FROM tendroforge_migrations ORDER BY version', result=applied, &
+    call db_query('SELECT version, name, checksum FROM '//table//' ORDER BY version', result=applied, &
                   error=error)
     if (allocated(error)) return
 
@@ -91,15 +106,13 @@ contains
       end do
       if (.not. found) then
         call fail(error, 'migrations.missing', 'Falta el archivo de la migración aplicada '// &
-                  applied%as_text(row, 'name')//' en '//directory)
+                  applied%as_text(row, 'name')//' en '//source)
         return
       end if
     end do
 
     do i = 1, size(files)
-      call read_script(directory//'/'//files(i)%name, script, error)
-      if (allocated(error)) return
-      call checksum_of(script, checksum, error)
+      call checksum_of(files(i)%script, checksum, error)
       if (allocated(error)) return
       row = applied_row(applied, files(i)%version)
       if (row > 0) then
@@ -115,7 +128,7 @@ contains
                   'ya hay aplicadas con versiones mayores. Dale un número mayor que la última')
         return
       end if
-      call apply(files(i), script, checksum, error)
+      call apply(table, files(i), checksum, error)
       if (allocated(error)) return
     end do
   end subroutine apply_pending
@@ -133,16 +146,17 @@ contains
     end do
   end function applied_row
 
-  subroutine apply(file, script, checksum, error)
+  subroutine apply(table, file, checksum, error)
+    character(len=*), intent(in) :: table
     type(migration_t), intent(in) :: file
-    character(len=*), intent(in) :: script, checksum
+    character(len=*), intent(in) :: checksum
     type(error_t), allocatable, intent(out) :: error
     type(sql_params_t) :: record
     type(c_ptr) :: answer
 
     call db_begin(error)
     if (allocated(error)) return
-    answer = pq_exec(connection, script//c_null_char)
+    answer = pq_exec(connection, file%script//c_null_char)
     if (.not. c_associated(answer)) then
       call fail(error, 'migrations.failed', 'La migración '//file%name//' no se pudo enviar: '// &
                 error_line(from_c_string(pq_error_message(connection))))
@@ -159,7 +173,7 @@ contains
     call record%add(file%version)
     call record%add(file%name)
     call record%add(checksum)
-    call db_execute('INSERT INTO tendroforge_migrations (version, name, checksum) VALUES ($1, $2, $3)', &
+    call db_execute('INSERT INTO '//table//' (version, name, checksum) VALUES ($1, $2, $3)', &
                     record, error)
     if (.not. allocated(error)) call db_commit(error)
     if (allocated(error)) then
@@ -242,6 +256,10 @@ contains
       if (allocated(error)) return
     end do
     call sort_by_version(files)
+    do i = 1, size(files)
+      call read_script(directory//'/'//files(i)%name, files(i)%script, error)
+      if (allocated(error)) return
+    end do
     do i = 2, size(files)
       if (files(i)%version == files(i - 1)%version) then
         call fail(error, 'migrations.duplicate', files(i - 1)%name//' y '//files(i)%name//' tienen la misma versión')

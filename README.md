@@ -190,6 +190,13 @@ migrations/
 El arranque se detiene, con el archivo en el mensaje, si una migración falla (sin dejar nada a medias),
 si una ya aplicada cambió o desapareció, si hay una pendiente con versión menor que otra aplicada o si
 dos archivos comparten versión. Una migración aplicada no se edita: se agrega otra que la corrija.
+Con `DATABASE_URL` definida, la app no arranca si no puede conectar para migrar: atender con un esquema
+desconocido sería peor, y el orquestador la reinicia hasta que la base responda. Si la base cae después
+del arranque, `/health/ready` responde 503.
+
+Antes que las de la app se aplican las del framework, que crean el sistema base: `tf_users`,
+`tf_roles`, `tf_role_permissions`, `tf_user_roles`, `tf_sessions`, `tf_login_failures` y `tf_identities`.
+Las tablas de la app pueden referenciarlas (`user_id bigint REFERENCES tf_users`).
 `CREATE INDEX CONCURRENTLY` no puede ir en una migración, porque PostgreSQL no lo admite en una
 transacción. Durante las migraciones no rige `DATABASE_STATEMENT_TIMEOUT_MS`.
 

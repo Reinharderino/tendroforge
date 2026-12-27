@@ -88,9 +88,14 @@ contains
     type(error_t), allocatable :: error
 
     call run_migrations(directory, error)
-    call check('directorio sin migraciones no hace nada', .not. allocated(error))
+    call check('sin migraciones de la app, aplica las del framework', .not. allocated(error) .and. &
+               count_of('select count(*) as n from tendroforge_framework_migrations') == 1)
+    call check('crea el esquema del sistema base', count_of("select count(*) as n from information_schema.tables "// &
+               "where table_schema = '"//SCHEMA//"' and table_name like 'tf\_%'") == 7)
+    call check('la app aun no tiene migraciones', count_of('select count(*) as n from tendroforge_migrations') == 0)
 
-    call put('0001_productos.sql', 'create table productos (id serial primary key, nombre text not null);'// &
+    call put('0001_productos.sql', 'create table productos (id serial primary key, nombre text not null, '// &
+             'creado_por bigint references tf_users);'// &
              achar(10)//'create index productos_nombre on productos (nombre);'//achar(10))
     call put('0002_precio.sql', '-- varias sentencias en un archivo'//achar(10)// &
              'alter table productos add column precio numeric not null default 0;'//achar(10)// &

@@ -237,7 +237,11 @@ def test_cors():
 
 
 def test_database():
-    down = Server(DATABASE_URL="postgresql://nadie@127.0.0.1:1/nada")
+    dead = "postgresql://nadie@127.0.0.1:1/nada"
+    refused = subprocess.run([BINARY], env={**os.environ, "DATABASE_URL": dead}, capture_output=True, timeout=10)
+    check("sin base no arranca: no puede aplicar las migraciones",
+          refused.returncode == 1 and b"db.unavailable" in refused.stdout, refused)
+    down = Server(DATABASE_URL=dead, DATABASE_MIGRATE="false")
     check("sin base, live sigue en 200", down.request("GET", "/health/live")[0].status == 200)
     started = time.time()
     r, body = down.request("GET", "/health/ready")
