@@ -32,12 +32,14 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 - PostgreSQL: consultas parametrizadas, transacciones, `statement_timeout`, reconexión y `/health/ready`
   que comprueba la base.
 - Query builder con operadores (`p%precio > minimo .and. p%nombre == busqueda`): los valores son
-  parámetros por construcción. Base de la sintaxis `p => ...` que traducirá `forge transpile`.
+  parámetros por construcción.
+- Consultas con lambdas en archivos `.f90f` (`from(t)%where(p => p%precio > x)%take(20)`), que
+  `forge transpile` convierte en llamadas al builder. La CI comprueba que los generados estén al día.
 - App de ejemplo en `examples/hola`, con un módulo separado en dominio y HTTP.
 
 ## Qué se comprobó
 
-- 196 comprobaciones del framework, el test del módulo de ejemplo y 49 de punta a punta: todas pasan,
+- 201 comprobaciones del framework, 14 del transpilador, el test del módulo de ejemplo y 49 de punta a punta: todas pasan,
   sobre la imagen oficial `ubuntu:24.04`.
 - La CI corre las pruebas del framework bajo valgrind y falla ante cualquier fuga.
 - Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers

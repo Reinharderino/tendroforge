@@ -14,8 +14,12 @@ fi
 FLAGS="-g -Wall -Wextra -Werror -fcheck=all"
 # Bajo valgrind: gfortran tiene fugas conocidas con constructores de arreglos (ver docs/ARCHITECTURE.md),
 # y un compilador nuevo podría traer otras. Mejor que lo detecte la CI y no producción.
-fpm test --flag "$FLAGS" \
-  --runner "valgrind -q --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=1"
+VALGRIND="valgrind -q --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=1"
+
+# Los .f90 generados desde .f90f deben estar al día con su fuente.
+(cd tools/forge && fpm test --flag "$FLAGS" --runner "$VALGRIND" && fpm run --flag "$FLAGS" forge -- transpile --check ../..)
+
+fpm test --flag "$FLAGS" --runner "$VALGRIND"
 cd examples/hola
 fpm test --flag "$FLAGS"
 rm -rf /tmp/tendroforge-check

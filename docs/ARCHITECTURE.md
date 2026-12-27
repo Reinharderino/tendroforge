@@ -11,6 +11,7 @@
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
 | `test/`, `scripts/` | Pruebas unitarias, de punta a punta y `check.sh` |
+| `tools/forge/` | CLI `forge`: `transpile` convierte `.f90f` en `.f90`. Paquete fpm aparte, sin dependencias |
 | `deploy/` | Kubernetes y ECS |
 
 Dependencias: `server -> http -> core` y `data -> http -> core`, nunca al revés; `data` solo toca `http`
@@ -48,7 +49,10 @@ maestro cierra su copia del socket, pide a cada worker que termine y lo mata si 
 y los operadores sobrecargados (`p%precio > minimo`) producen condiciones que llevan su propio fragmento
 SQL y sus valores. Cada valor queda como marca hasta el final, cuando se numeran `$1`, `$2`... en orden
 de aparición, que es el orden de los parámetros. Así una condición compuesta conserva la numeración.
-`forge transpile` (pendiente) traducirá la sintaxis `p => ...` de los `.f90f` a estas llamadas.
+`forge transpile` traduce la sintaxis `p => ...` de los `.f90f` a estas llamadas. Solo reescribe las
+sentencias `x = from(...)...`; el resto del archivo pasa intacto. Dentro de una lambda, `p%columna` pasa
+a ser `tabla%columna`, y usar el parámetro para otra cosa es un error. El `.f90` generado se commitea y
+la CI comprueba que esté al día.
 
 La CI corre las pruebas del framework bajo valgrind y falla ante cualquier fuga.
 

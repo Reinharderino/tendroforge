@@ -126,6 +126,31 @@ call db_update(p, cambios, p%id == id, error)   ! la condición es obligatoria
 
   Operadores: `==`, `/=`, `<`, `<=`, `>`, `>=`, `.and.`, `.or.`, `.not.`, y `is_null`, `is_not_null`,
   `like` e `ilike`. Los nombres de tablas y columnas se validan al definirlos y siempre se citan.
+
+### Consultas con lambdas (`.f90f`)
+
+En un archivo `.f90f` las consultas se escriben al estilo LINQ, y `forge transpile` genera el `.f90` de
+al lado con las llamadas al builder:
+
+```fortran
+q = from(productos) &
+      %where(p => p%precio > minimo .and. p%nombre == busqueda) &
+      %order_by(p => p%precio, descending) &
+      %select(p => [p%nombre, p%precio]) &
+      %take(20) &
+      %skip(pagina*20)
+```
+
+`minimo`, `busqueda` y `pagina` son variables Fortran corrientes: el compilador las comprueba y viajan
+como parámetros. En un `.f90f`, `from` está reservado.
+
+```sh
+cd tools/forge
+fpm run forge -- transpile ../..            # regenera los .f90
+fpm run forge -- transpile --check ../..    # falla si alguno quedó desfasado (lo corre la CI)
+```
+
+El `.f90` generado se commitea, así fpm, el editor y Docker funcionan sin la CLI. Nunca se edita a mano.
 - Transacciones con `db_begin`, `db_commit` y `db_rollback`. Si un handler deja una abierta, se revierte
   al terminar la petición y queda en el log. Si algo falló dentro, `db_commit` devuelve `db.rolled_back`.
 - Errores con código estable: `db.unique_violation`, `db.foreign_key_violation`, `db.not_null_violation`,
