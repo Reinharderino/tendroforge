@@ -69,7 +69,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 
 | Tema | Decisión |
 |---|---|
-| Nombre | TendroForge |
+| Nombre | TendroForge, de Tendrolapio (dominio propio tendrolapio.cl) |
 | Servidor | Embebido, con libmicrohttpd; el TLS lo termina el balanceador |
 | Primera base de datos | PostgreSQL |
 | Despliegue | Una imagen por monolito, para Kubernetes o ECS |
@@ -94,7 +94,6 @@ Propuesto y aún por validar: HTML desde el servidor con htmx para el frontend.
 - Protobuf (etapa 5): el `.proto` de cada entidad se regenera cuando esta cambia, con un chequeo en la
   CI. Falta elegir la herramienta de generación (plugin de `protoc` u otra).
 - Licencia del proyecto.
-- Revisión de marca antes de publicar: existen "Tendro" (Noruega) y "Tenderforge", ambos de software.
 
 ## Límite principal
 
