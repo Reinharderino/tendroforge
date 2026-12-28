@@ -8,26 +8,55 @@ module accounts_pages
   private
   public :: register_account_pages
 
+  !> Mismo tema que la landing: micelio bioluminiscente sobre tierra oscura.
   character(len=*), parameter :: STYLE = &
     '<style>'// &
-    ':root{--paper:#f4ead3;--ink:#2b2118;--soft:#6b5a48;--rule:#b8c9a8;--forge:#d9481c}'// &
-    '*{box-sizing:border-box}html{background:#e9dcbc}'// &
-    'body{margin:0 auto;max-width:56ch;min-height:100vh;padding:2.5em 3ch 4em;color:var(--ink);'// &
-    'font:15px/1.6 "IBM Plex Mono",ui-monospace,Menlo,monospace;background:repeating-linear-gradient('// &
-    'to bottom,transparent 0 calc(1.6em - 1px),var(--rule) calc(1.6em - 1px) 1.6em),var(--paper);'// &
-    'box-shadow:0 0 0 1px #d6c7a2,0 30px 80px -30px rgba(43,33,24,.45)}'// &
-    'a{color:var(--ink);text-decoration-color:var(--forge);text-decoration-thickness:2px}'// &
-    'h1{font:400 44px/1 "Instrument Serif",Georgia,serif;margin:.6em 0 .2em}h1 em{color:var(--forge)}'// &
-    '.c{color:#7f9c6e;font-size:12px;letter-spacing:.06em}form{margin:1.4em 0}'// &
-    'label{display:block;margin:.9em 0 .2em;font-size:13px;color:var(--soft)}'// &
-    'input{width:100%;font:inherit;padding:.45em .6ch;border:0;border-bottom:2px solid var(--ink);'// &
-    'background:#fbf5e6}input:focus{outline:3px solid #ff8a3d;outline-offset:2px}'// &
-    'button{margin-top:1.2em;font:600 13px inherit;font-family:inherit;letter-spacing:.08em;'// &
-    'text-transform:uppercase;background:var(--forge);color:#fff8ec;border:0;padding:.7em 2ch;'// &
-    'cursor:pointer;box-shadow:3px 3px 0 var(--ink)}button.plain{background:none;color:var(--ink);'// &
-    'box-shadow:none;border:1px solid var(--ink)}'// &
-    '.msg{padding:.6em 1.5ch;border-left:5px solid var(--forge);background:#fbf5e6}'// &
-    '.ok{border-color:#3f7d3a}</style>'
+    ':root{--soil:#0c0a07;--soil2:#15110c;--bone:#efe6d2;--dim:#b5a98f;--faint:#7d715d;--hypha:#c9f59a;'// &
+    '--spore:#f2b45a;--rot:#c8553d}*{box-sizing:border-box}html{background:var(--soil)}'// &
+    'body{margin:0;min-height:100vh;display:grid;place-items:center;padding:6vh 6vw;color:var(--bone);'// &
+    'font:300 16px/1.6 Fraunces,Georgia,serif;font-variation-settings:"SOFT" 100,"WONK" 1;background:'// &
+    'radial-gradient(700px 500px at 85% 10%,rgba(242,180,90,.10),transparent 60%),'// &
+    'radial-gradient(800px 600px at 0% 100%,rgba(201,245,154,.08),transparent 60%),'// &
+    'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 600 600%27%3E%3'// &
+    'Cg fill=%27none%27 stroke=%27%23c9f59a%27 stroke-width=%271%27 opacity=%27.22%27%3E%3Cpath d=%27M-20'// &
+    ' 420C90 380 140 300 230 310S380 410 470 360 590 250 640 270%27/%3E%3Cpath d=%27M60 640C80 520 160 47'// &
+    '0 200 400S230 250 300 190 420 120 470 -20%27/%3E%3Cpath d=%27M230 310C260 250 330 240 360 180M200 40'// &
+    '0C140 430 90 500 20 520M470 360C500 420 560 450 620 520%27/%3E%3C/g%3E%3Cg fill=%27%23f2b45a%27%3E%3'// &
+    'Ccircle cx=%27230%27 cy=%27310%27 r=%273%27/%3E%3Ccircle cx=%27470%27 cy=%27360%27 r=%273%27/%3E%3Cc'// &
+    'ircle cx=%27200%27 cy=%27400%27 r=%272.5%27/%3E%3C/g%3E%3C/svg%3E") center/cover no-repeat,var(--soi'// &
+    'l)}'// &
+    'main{width:100%;max-width:440px;padding:38px 36px 30px;border-radius:24px;background:rgba(21,17,12,.'// &
+    '78);'// &
+    'border:1px solid rgba(201,245,154,.16);backdrop-filter:blur(8px);'// &
+    'box-shadow:0 40px 100px -40px rgba(201,245,154,.25),inset 0 1px 0 rgba(239,230,210,.05)}'// &
+    'a{color:var(--hypha);text-underline-offset:4px}a:hover{color:var(--bone)}'// &
+    '.k{font:400 10px "Martian Mono",monospace;letter-spacing:.26em;text-transform:uppercase;color:var(--'// &
+    'spore);margin:0}'// &
+    '.k a{color:var(--spore);text-decoration:none}'// &
+    'h1{font-weight:300;font-size:46px;line-height:1;letter-spacing:-.02em;margin:.35em 0 .5em}'// &
+    'h1 em{font-style:italic;font-weight:500;color:var(--hypha);text-shadow:0 0 30px rgba(201,245,154,.3)'// &
+    '}'// &
+    'p{color:var(--dim)}form{margin:1.2em 0}'// &
+    'label{display:block;margin:1em 0 .35em;font:400 10px "Martian Mono",monospace;letter-spacing:.18em;'// &
+    'text-transform:uppercase;color:var(--faint)}'// &
+    'input{width:100%;font:400 15px "Martian Mono",monospace;color:var(--bone);padding:.8em 1.1em;border-'// &
+    'radius:14px;'// &
+    'border:1px solid rgba(239,230,210,.18);background:var(--soil)}'// &
+    'input:focus{outline:none;border-color:var(--hypha);box-shadow:0 0 0 4px rgba(201,245,154,.12)}'// &
+    'button{margin-top:1.5em;width:100%;font:600 12px "Martian Mono",monospace;letter-spacing:.16em;'// &
+    'text-transform:uppercase;border:0;border-radius:999px;padding:1em;cursor:pointer;color:var(--soil);'// &
+    'background:var(--hypha);box-shadow:0 0 30px rgba(201,245,154,.25)}button:hover{background:var(--bone'// &
+    ')}'// &
+    'button.plain{background:none;color:var(--dim);border:1px solid rgba(239,230,210,.2);box-shadow:none}'// &
+    'button.plain:hover{color:var(--bone);border-color:var(--bone)}'// &
+    'button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--spore);outline-offs'// &
+    'et:3px}'// &
+    '.msg{padding:.8em 1.1em;border-radius:14px;color:var(--bone);background:rgba(200,85,61,.14);'// &
+    'border:1px solid rgba(200,85,61,.5)}.ok{background:rgba(201,245,154,.1);border-color:rgba(201,245,15'// &
+    '4,.45)}'// &
+    '.note{font:400 10px/1.7 "Martian Mono",monospace;color:var(--faint);margin-top:1.6em}'// &
+    '.who{font:400 14px "Martian Mono",monospace;color:var(--hypha);overflow-wrap:anywhere;margin:-.4em 0 1em}'// &
+    '</style>'
 
 contains
 
@@ -47,9 +76,10 @@ contains
     html = '<!doctype html><html lang="es"><meta charset="utf-8">'// &
            '<meta name="viewport" content="width=device-width,initial-scale=1">'// &
            '<title>'//title//' · TendroForge</title>'// &
-           '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600'// &
-           '&family=Instrument+Serif&display=swap">'//STYLE//'<main>'// &
-           '<p class="c">C ──── <a href="/">TendroForge</a> · cuenta</p>'//content//'</main></html>'
+           '<meta name="theme-color" content="#0c0a07">'// &
+           '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT,WONK'// &
+           '@0,9..144,300..600,50..100,1;1,9..144,300..600,50..100,1&family=Martian+Mono:wght@400;600&display=swap">'// &
+           STYLE//'<main><p class="k"><a href="/">← TendroForge</a> · cuenta</p>'//content//'</main></html>'
   end function page
 
   function message(text, kind) result(html)
@@ -69,7 +99,7 @@ contains
       '<label for="password">Contraseña</label><input id="password" name="password" type="password" '// &
       'required autocomplete="current-password">'// &
       '<button>Entrar</button></form>'// &
-      '<p class="c">C     contraseña con Argon2id · sesión en cookie __Host- · CSRF en cada formulario</p>')
+      '<p class="note">Contraseña con Argon2id · sesión en cookie __Host- · CSRF en cada formulario</p>')
   end function login_form
 
   subroutine show_login(request, response)
@@ -147,7 +177,8 @@ contains
     type(request_t), intent(in) :: request
     character(len=*), intent(in) :: notice, kind
     character(len=:), allocatable :: html
-    html = page('Panel', '<h1>Hola, <em>'//html_escape(email_of(request))//'</em></h1>'//message(notice, kind)// &
+    html = page('Panel', '<h1>Tu <em>cuenta</em></h1><p class="who">'//html_escape(email_of(request))//'</p>'// &
+      message(notice, kind)// &
       '<p>Sesión iniciada. Vence tras una hora sin uso, y a las doce horas en cualquier caso.</p>'// &
       '<p><a href="/panel/clave">Cambiar contraseña</a></p>'// &
       '<form method="post" action="/salir">'//hidden_csrf(request)//'<button class="plain">Salir</button></form>')
