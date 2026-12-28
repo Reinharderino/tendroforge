@@ -642,6 +642,8 @@ contains
     call check('proveedor desconocido es 404', reply%status == 404)
 
     call test_login_pages(server, ana)
+    reply = request(server%port, 'GET', '/admin')
+    call check('con base de datos el panel existe y exige sesion', reply%status == 401)
     reply = request(server%port, 'POST', '/oauth/token', 'grant_type=client_credentials', &
                     FORM//NL//'Authorization: Basic dGZjX25hZGllOnNlY3JldG8=')
     call check('token de cliente inexistente: 401 invalid_client', reply%status == 401 .and. &

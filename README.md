@@ -166,6 +166,17 @@ call app%post('/api/hello', create_greeting, summary='Saluda a partir de un JSON
 call use_api_docs(app)   ! al final, antes de use_admin: GET /_tf/api con el permiso admin.api
 ```
 
+Panel de administración en `/admin`, en HTML sin JavaScript y con el tema del framework: usuarios
+(crear, deshabilitar, cerrar sesiones, roles con vencimiento, identidades vinculadas), roles y
+permisos, clientes de API (el secreto se ve una sola vez), proveedores OIDC (hace falta
+`APP_SECRET_KEY`) y la auditoría con filtros. Cada sección pide su permiso (`admin.users`,
+`admin.roles`, `admin.clients`, `admin.oidc`, `admin.audit`, y `admin.panel` para el índice) y
+`use_admin` se los da todos al rol `admin`; cada cambio queda auditado.
+
+```fortran
+call use_admin_panel(app, config)   ! solo con base de datos; antes de use_api_docs y use_admin
+```
+
 Clientes de API (integraciones sin usuario humano), con OAuth2 client credentials:
 
 ```fortran
