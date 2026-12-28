@@ -210,7 +210,10 @@ salen del mismo snapshot. Los clientes generan su código desde el `.proto` con 
    arrancar, query builder, `forge transpile` y lectura de JSON.
 3. **Hecha:** usuarios (Argon2id), sesiones en PostgreSQL, CSRF, permisos en las rutas, roles y login
    con OIDC.
-4. Un CRUD completo a mano, como referencia para el generador.
+4. **En curso:** administración del sistema base. Hecho: catálogo de permisos, roles con vencimiento,
+   auditoría, clientes de API (OAuth2 client credentials) y proveedores OIDC en la base con secretos
+   cifrados. Falta el panel `/admin`, escrito a mano: sus patrones repetidos son los candidatos a
+   extensiones del `.f90f` del generador.
 5. Generador: `new app`, `forge schema` y `forge build`, según [Generación desde la base](#generación-desde-la-base).
    De cada tabla salen el tipo Fortran, el CRUD declarado en su `.f90f` y un `.proto`, servido como
    Connect unario sobre HTTP/1.1 (binario y proto3-JSON). gRPC queda fuera porque exige HTTP/2, y
