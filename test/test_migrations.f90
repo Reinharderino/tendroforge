@@ -89,9 +89,9 @@ contains
 
     call run_migrations(directory, error)
     call check('sin migraciones de la app, aplica las del framework', .not. allocated(error) .and. &
-               count_of('select count(*) as n from tendroforge_framework_migrations') == 2)
+               count_of('select count(*) as n from tendroforge_framework_migrations') == 3)
     call check('crea el esquema del sistema base', count_of("select count(*) as n from information_schema.tables "// &
-               "where table_schema = '"//SCHEMA//"' and table_name like 'tf\_%'") == 8)
+               "where table_schema = '"//SCHEMA//"' and table_name like 'tf\_%'") == 14)
     call check('la app aun no tiene migraciones', count_of('select count(*) as n from tendroforge_migrations') == 0)
 
     call put('0001_productos.sql', 'create table productos (id serial primary key, nombre text not null, '// &

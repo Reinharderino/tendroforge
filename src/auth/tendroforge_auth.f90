@@ -20,6 +20,7 @@
 module tendroforge_auth
   use, intrinsic :: iso_fortran_env, only: int64
   use tendroforge_app, only: app_t, next_t
+  use tendroforge_audit, only: audit
   use tendroforge_config, only: config_t
   use tendroforge_crypto, only: hash_password, needs_rehash, random_token, secure_equals, sha256_hex, &
                                 verify_password
@@ -33,7 +34,7 @@ module tendroforge_auth
   private
   public :: use_sessions, create_user, login, logout, revoke_sessions, current_user_id, csrf_token, &
             has_permission, define_role, grant_permission, assign_role, remove_role, start_session, change_password, &
-            SESSION_COOKIE, &
+            is_throttled, record_failure, clear_failures, matches_decoy, SESSION_COOKIE, &
             MIN_PASSWORD_LENGTH
 
   character(len=*), parameter :: SESSION_COOKIE = '__Host-tf_session'
@@ -92,11 +93,13 @@ contains
     if (allocated(request%csrf_token)) token = request%csrf_token
   end function csrf_token
 
+  !> Vale para usuarios con sesión y para clientes de API con token Bearer.
   logical function has_permission(request, permission)
     type(request_t), intent(in) :: request
     character(len=*), intent(in) :: permission
     has_permission = .false.
-    if (request%user_id <= 0 .or. .not. allocated(request%permissions) .or. len(permission) == 0) return
+    if (request%user_id <= 0 .and. request%client_id <= 0) return
+    if (.not. allocated(request%permissions) .or. len(permission) == 0) return
     has_permission = index(request%permissions, ' '//permission//' ') > 0
   end function has_permission
 
@@ -182,11 +185,14 @@ contains
   subroutine grant_permission(role, permission, error)
     character(len=*), intent(in) :: role, permission
     type(error_t), allocatable, intent(out) :: error
-    type(sql_params_t) :: params
+    type(sql_params_t) :: params, catalog
     integer :: affected
 
     if (.not. is_name(role, error)) return
     if (.not. is_name(permission, error)) return
+    call catalog%add(permission)
+    call db_execute('INSERT INTO tf_permissions (name) VALUES ($1) ON CONFLICT DO NOTHING', catalog, error)
+    if (allocated(error)) return
     call params%add(role)
     call params%add(permission)
     call db_execute('INSERT INTO tf_role_permissions (role_id, permission) SELECT id, $2 FROM tf_roles '// &
@@ -194,11 +200,14 @@ contains
     if (.not. allocated(error)) call require_role(role, error)
   end subroutine grant_permission
 
-  !> Vale desde la siguiente petición del usuario: los permisos se leen con la sesión.
-  subroutine assign_role(user_id, role, error)
+  !> Vale desde la siguiente petición del usuario: los permisos se leen con la sesión. Con `expires_at`
+  !> (ISO 8601, como 2027-01-31T18:00:00Z) el rol vence solo; volver a asignarlo cambia el vencimiento.
+  subroutine assign_role(user_id, role, error, expires_at, granted_by)
     integer(int64), intent(in) :: user_id
     character(len=*), intent(in) :: role
     type(error_t), allocatable, intent(out) :: error
+    character(len=*), intent(in), optional :: expires_at
+    integer(int64), intent(in), optional :: granted_by
     type(sql_params_t) :: params
 
     if (.not. is_name(role, error)) return
@@ -206,8 +215,27 @@ contains
     if (allocated(error)) return
     call params%add(user_id)
     call params%add(role)
-    call db_execute('INSERT INTO tf_user_roles (user_id, role_id) SELECT $1, id FROM tf_roles WHERE name = $2 '// &
-                    'ON CONFLICT DO NOTHING', params, error)
+    if (present(expires_at)) then
+      if (len(expires_at) > 0) then
+        call params%add(expires_at)
+      else
+        call params%add_null()
+      end if
+    else
+      call params%add_null()
+    end if
+    if (present(granted_by)) then
+      call params%add(granted_by)
+    else
+      call params%add_null()
+    end if
+    call db_execute('INSERT INTO tf_user_roles (user_id, role_id, expires_at, granted_by) '// &
+                    'SELECT $1, id, $3::timestamptz, $4 FROM tf_roles WHERE name = $2 '// &
+                    'ON CONFLICT (user_id, role_id) DO UPDATE SET expires_at = EXCLUDED.expires_at, '// &
+                    'granted_by = EXCLUDED.granted_by, granted_at = now()', params, error)
+    if (allocated(error)) then
+      if (error%code == 'db.error') call fail(error, 'auth.invalid_date', 'La fecha de vencimiento no es válida')
+    end if
   end subroutine assign_role
 
   subroutine remove_role(user_id, role, error)
@@ -259,7 +287,10 @@ contains
     email_key = 'email:'//to_lower(trim(email))
     ip_key = 'ip:'//request%client_ip
     if (is_throttled(email_key, ip_key, error)) then
-      if (.not. allocated(error)) call fail(error, 'auth.throttled', 'Demasiados intentos; espera unos minutos')
+      if (.not. allocated(error)) then
+        call fail(error, 'auth.throttled', 'Demasiados intentos; espera unos minutos')
+        call audit(request, 'auth.login_throttled', 'email', to_lower(trim(email)))
+      end if
       return
     end if
 
@@ -280,6 +311,7 @@ contains
       call record_failure(email_key, EMAIL_FAILURE_LIMIT)
       if (len(request%client_ip) > 0) call record_failure(ip_key, IP_FAILURE_LIMIT)
       call fail(error, 'auth.invalid_credentials', 'Email o contraseña incorrectos')
+      call audit(request, 'auth.login_failed', 'email', to_lower(trim(email)))
       return
     end if
 
@@ -296,6 +328,7 @@ contains
       if (allocated(error)) deallocate (error)
     end if
     call start_session(request, response, user_id, error)
+    if (.not. allocated(error)) call audit(request, 'auth.login', 'user', to_text(int(user_id)))
   end subroutine login
 
   !> Cambia la contraseña de quien tiene la sesión. Exige la actual (una sesión robada no basta), cierra
@@ -346,6 +379,7 @@ contains
     call clear_failures(key)
     call revoke_sessions(request%user_id, error)
     if (.not. allocated(error)) call start_session(request, response, request%user_id, error)
+    if (.not. allocated(error)) call audit(request, 'auth.password_changed', 'user', to_text(int(request%user_id)))
   end subroutine change_password
 
   !> Crea una sesión nueva y borra la que traía la petición: el token cambia en cada login. La usa login
@@ -375,6 +409,7 @@ contains
   subroutine logout(request, response)
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response
+    if (request%user_id > 0) call audit(request, 'auth.logout', 'user', to_text(int(request%user_id)))
     call forget_session(request%cookie(SESSION_COOKIE))
     call response%clear_cookie(SESSION_COOKIE)
   end subroutine logout
@@ -411,6 +446,14 @@ contains
     is_throttled = allocated(error)
     if (.not. is_throttled) is_throttled = result%as_int(1, 'n') > 0
   end function is_throttled
+
+  !> Verifica contra el hash señuelo: mismo trabajo que una verificación real, siempre falso. Para que el
+  !> tiempo de respuesta no revele si una cuenta o un cliente existe.
+  logical function matches_decoy(secret)
+    character(len=*), intent(in) :: secret
+    matches_decoy = verify_password(secret, decoy_hash)
+    matches_decoy = .false.
+  end function matches_decoy
 
   !> Cuenta fallos en una ventana; al llegar al límite, bloquea la clave por LOCK_S segundos.
   subroutine record_failure(key, limit)
@@ -452,6 +495,19 @@ contains
     character(len=:), allocatable :: token
     logical :: unsafe
 
+    ! Un token Bearer (cliente de API) reemplaza a la cookie. No viaja solo con el navegador, así que
+    ! no hay CSRF que prevenir: ni token CSRF ni chequeo de Origin.
+    if (index(request%header('authorization'), 'Bearer ') == 1) then
+      call load_api_token(request, request%header('authorization'))
+      if (request%client_id <= 0) then
+        call response%add_header('WWW-Authenticate', 'Bearer error="invalid_token"')
+        call response%problem(401, 'El token no es válido o venció')
+        return
+      end if
+      call next%run(request, response)
+      return
+    end if
+
     token = request%cookie(SESSION_COOKIE)
     if (len(token) > 0) call load_session(request, token)
 
@@ -487,7 +543,8 @@ contains
     call db_query( &
       'SELECT s.user_id, s.csrf_token, s.last_seen_at < now() - interval '''//to_text(TOUCH_AFTER_S)// &
       ' seconds'' AS stale, coalesce((SELECT string_agg(DISTINCT rp.permission, '' '') FROM tf_user_roles ur '// &
-      'JOIN tf_role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = s.user_id), '''') AS permissions '// &
+      'JOIN tf_role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = s.user_id '// &
+      'AND (ur.expires_at IS NULL OR ur.expires_at > now())), '''') AS permissions '// &
       'FROM tf_sessions s JOIN tf_users u ON u.id = s.user_id '// &
       'WHERE s.token_hash = $1 AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(secs => $2) '// &
       'AND NOT u.disabled', params, session, error)
@@ -504,6 +561,32 @@ contains
       call db_execute('UPDATE tf_sessions SET last_seen_at = now() WHERE token_hash = $1', touch, error)
     end if
   end subroutine load_session
+
+  subroutine load_api_token(request, header)
+    type(request_t), intent(inout) :: request
+    character(len=*), intent(in) :: header
+    type(sql_params_t) :: params
+    type(result_t) :: found
+    type(error_t), allocatable :: error
+    character(len=:), allocatable :: token
+
+    token = trim(adjustl(header(8:)))
+    if (len(token) == 0) return
+    call params%add(sha256_hex(token))
+    call db_query( &
+      'SELECT t.client_id, coalesce((SELECT string_agg(DISTINCT rp.permission, '' '') FROM tf_api_client_roles cr '// &
+      'JOIN tf_role_permissions rp ON rp.role_id = cr.role_id WHERE cr.client_id = t.client_id '// &
+      'AND (cr.expires_at IS NULL OR cr.expires_at > now())), '''') AS permissions '// &
+      'FROM tf_api_tokens t JOIN tf_api_clients c ON c.id = t.client_id '// &
+      'WHERE t.token_hash = $1 AND t.expires_at > now() AND NOT c.disabled', params, found, error)
+    if (allocated(error)) then
+      call log_error('could not load API token: '//error%code)
+      return
+    end if
+    if (found%rows() /= 1) return
+    request%client_id = found%as_int64(1, 'client_id')
+    request%permissions = ' '//found%as_text(1, 'permissions')//' '
+  end subroutine load_api_token
 
   function submitted_csrf(request) result(token)
     type(request_t), intent(in) :: request

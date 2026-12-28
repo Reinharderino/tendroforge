@@ -14,20 +14,23 @@ module tendroforge_oidc
   use, intrinsic :: iso_c_binding, only: c_long, c_ptr, c_null_ptr
   use, intrinsic :: iso_fortran_env, only: int64
   use tendroforge_app, only: app_t
+  use tendroforge_audit, only: audit
   use tendroforge_auth, only: start_session
   use tendroforge_config, only: config_t
-  use tendroforge_crypto, only: base64url_decode, pkce_challenge, random_token, secure_equals, sha256_hex
+  use tendroforge_crypto, only: base64url_decode, decrypt_secret, encrypt_secret, pkce_challenge, random_token, &
+                                secure_equals, sha256_hex, KEY_BYTES
   use tendroforge_database, only: db_execute, db_query, result_t, sql_params_t
   use tendroforge_error, only: error_t, fail
   use tendroforge_fetch, only: fetch, is_allowed_url
   use tendroforge_http, only: request_t, response_t
   use tendroforge_json, only: json_parse, json_t
   use tendroforge_log, only: log_error, log_info
-  use tendroforge_text, only: to_text
+  use tendroforge_text, only: json_string, to_text
   use tendroforge_url, only: percent_encode
   implicit none
   private
-  public :: use_oidc, validate_id_token, safe_return_path
+  public :: use_oidc, validate_id_token, safe_return_path, save_oidc_provider, delete_oidc_provider, &
+            load_oidc_provider
 
   integer, parameter :: STATE_LIFETIME_S = 600
   integer, parameter :: CLOCK_SKEW_S = 300
@@ -36,11 +39,12 @@ module tendroforge_oidc
   type :: provider_t
     character(len=:), allocatable :: name, issuer, client_id, client_secret
     character(len=:), allocatable :: authorization_endpoint, token_endpoint  !< vacíos hasta el discovery
+    logical :: from_env = .false.  !< los del entorno no se releen; los de la base, en cada login
   end type provider_t
 
   ! Configuración del proceso. El discovery se hace en cada worker la primera vez que se necesita.
   type(provider_t), allocatable, save :: providers(:)
-  character(len=:), allocatable, save :: public_url
+  character(len=:), allocatable, save :: public_url, app_key
   logical, save :: signup = .false.
 
   interface
@@ -57,8 +61,12 @@ contains
     type(config_t), intent(in) :: config
     integer :: i
 
+    logical :: from_database
+
+    from_database = .false.
+    if (allocated(config%database_url)) from_database = len(config%database_url) > 0
     if (.not. allocated(config%oidc)) return
-    if (size(config%oidc) == 0) return
+    if (size(config%oidc) == 0 .and. .not. from_database) return
     if (allocated(providers)) deallocate (providers)
     allocate (providers(size(config%oidc)))
     do i = 1, size(providers)
@@ -68,21 +76,163 @@ contains
       providers(i)%client_secret = config%oidc(i)%client_secret
       providers(i)%authorization_endpoint = ''
       providers(i)%token_endpoint = ''
+      providers(i)%from_env = .true.
     end do
-    public_url = config%public_url
+    public_url = ''
+    if (allocated(config%public_url)) public_url = config%public_url
+    app_key = ''
+    if (allocated(config%app_secret_key)) app_key = config%app_secret_key
     signup = config%oidc_signup
     call app%get('/auth/oidc/{provider}/login', begin_login)
     call app%get('/auth/oidc/{provider}/callback', finish_login)
   end subroutine use_oidc
 
-  integer function provider_index(name)
+  integer function cached_index(name)
     character(len=*), intent(in) :: name
     integer :: i
-    provider_index = 0
+    cached_index = 0
+    if (.not. allocated(providers)) return
     do i = 1, size(providers)
-      if (providers(i)%name == name .and. len(providers(i)%name) == len(name)) provider_index = i
+      if (providers(i)%name == name .and. len(providers(i)%name) == len(name)) cached_index = i
     end do
+  end function cached_index
+
+  !> Índice del proveedor en la caché del worker, o 0. Los del entorno se usan tal cual; los de la base
+  !> se releen en cada login, así un cambio de secreto o un proveedor deshabilitado valen al instante.
+  integer function provider_index(name)
+    character(len=*), intent(in) :: name
+    character(len=:), allocatable :: issuer, client_id, secret
+    type(error_t), allocatable :: error
+    type(provider_t), allocatable :: grown(:)
+    logical :: enabled, found
+    integer :: i
+
+    provider_index = cached_index(name)
+    if (provider_index > 0) then
+      if (providers(provider_index)%from_env) return
+    end if
+    call load_oidc_provider(name, issuer, client_id, secret, enabled, found, error)
+    if (allocated(error)) call log_error('oidc '//name//': '//error%code//': '//error%message)
+    if (allocated(error) .or. .not. found .or. .not. enabled) then
+      provider_index = 0
+      return
+    end if
+    if (provider_index == 0) then
+      ! Crecer sin `[providers, nuevo]`: gfortran pierde memoria con ese constructor.
+      allocate (grown(size(providers) + 1))
+      do i = 1, size(providers)
+        call move_alloc(providers(i)%name, grown(i)%name)
+        call move_alloc(providers(i)%issuer, grown(i)%issuer)
+        call move_alloc(providers(i)%client_id, grown(i)%client_id)
+        call move_alloc(providers(i)%client_secret, grown(i)%client_secret)
+        call move_alloc(providers(i)%authorization_endpoint, grown(i)%authorization_endpoint)
+        call move_alloc(providers(i)%token_endpoint, grown(i)%token_endpoint)
+        grown(i)%from_env = providers(i)%from_env
+      end do
+      call move_alloc(grown, providers)
+      provider_index = size(providers)
+      providers(provider_index)%name = name
+      providers(provider_index)%issuer = ''
+    end if
+    associate (provider => providers(provider_index))
+      if (provider%issuer /= issuer .or. len(provider%issuer) /= len(issuer)) then
+        provider%authorization_endpoint = ''  ! otro issuer: hay que repetir el discovery
+        provider%token_endpoint = ''
+      end if
+      provider%issuer = issuer
+      provider%client_id = client_id
+      provider%client_secret = secret
+      provider%from_env = .false.
+    end associate
   end function provider_index
+
+  ! ---- Proveedores administrados desde la base ----
+
+  logical function is_env_provider(name)
+    character(len=*), intent(in) :: name
+    integer :: i
+    is_env_provider = .false.
+    if (.not. allocated(providers)) return
+    do i = 1, size(providers)
+      if (providers(i)%from_env .and. providers(i)%name == name .and. len(providers(i)%name) == len(name)) &
+        is_env_provider = .true.
+    end do
+  end function is_env_provider
+
+  !> Crea o actualiza un proveedor. El secreto se guarda cifrado con APP_SECRET_KEY, atado al nombre.
+  !> Con `client_secret` vacío al actualizar, se conserva el anterior.
+  subroutine save_oidc_provider(name, issuer, client_id, client_secret, enabled, error)
+    character(len=*), intent(in) :: name, issuer, client_id, client_secret
+    logical, intent(in) :: enabled
+    type(error_t), allocatable, intent(out) :: error
+    type(sql_params_t) :: params
+    integer :: affected
+
+    if (len(name) == 0 .or. len(name) > 40 .or. verify(name, 'abcdefghijklmnopqrstuvwxyz0123456789_') /= 0) then
+      call fail(error, 'oidc.invalid_name', 'El nombre admite minúsculas, dígitos y guion bajo (hasta 40)')
+    else if (is_env_provider(name)) then
+      call fail(error, 'oidc.reserved_name', 'Ese proveedor está definido en las variables de entorno')
+    else if (.not. is_allowed_url(issuer)) then
+      call fail(error, 'oidc.invalid_issuer', 'El issuer debe ser una URL https')
+    else if (len_trim(client_id) == 0) then
+      call fail(error, 'oidc.invalid_client', 'Falta el client id')
+    else if (len(app_key) /= KEY_BYTES) then
+      call fail(error, 'crypto.no_key', 'Falta APP_SECRET_KEY: sin ella no se pueden guardar secretos')
+    end if
+    if (allocated(error)) return
+
+    call params%add(name)
+    call params%add(issuer)
+    call params%add(trim(client_id))
+    call params%add(enabled)
+    if (len(client_secret) > 0) then
+      call params%add(encrypt_secret(client_secret, 'oidc:'//name, app_key))
+      call db_execute('INSERT INTO tf_oidc_providers (name, issuer, client_id, enabled, client_secret_encrypted) '// &
+                      'VALUES ($1, $2, $3, $4, $5) ON CONFLICT (name) DO UPDATE SET issuer = EXCLUDED.issuer, '// &
+                      'client_id = EXCLUDED.client_id, enabled = EXCLUDED.enabled, '// &
+                      'client_secret_encrypted = EXCLUDED.client_secret_encrypted, updated_at = now()', params, error)
+    else
+      call db_execute('UPDATE tf_oidc_providers SET issuer = $2, client_id = $3, enabled = $4, updated_at = now() '// &
+                      'WHERE name = $1', params, error, affected)
+      if (.not. allocated(error) .and. affected == 0) then
+        call fail(error, 'oidc.secret_required', 'Un proveedor nuevo necesita su client secret')
+      end if
+    end if
+  end subroutine save_oidc_provider
+
+  subroutine delete_oidc_provider(name, error)
+    character(len=*), intent(in) :: name
+    type(error_t), allocatable, intent(out) :: error
+    type(sql_params_t) :: params
+    call params%add(name)
+    call db_execute('DELETE FROM tf_oidc_providers WHERE name = $1', params, error)
+  end subroutine delete_oidc_provider
+
+  !> Lee un proveedor de la base con su secreto descifrado.
+  subroutine load_oidc_provider(name, issuer, client_id, client_secret, enabled, found, error)
+    character(len=*), intent(in) :: name
+    character(len=:), allocatable, intent(out) :: issuer, client_id, client_secret
+    logical, intent(out) :: enabled, found
+    type(error_t), allocatable, intent(out) :: error
+    type(sql_params_t) :: params
+    type(result_t) :: row
+
+    issuer = ''
+    client_id = ''
+    client_secret = ''
+    enabled = .false.
+    found = .false.
+    call params%add(name)
+    call db_query('SELECT issuer, client_id, client_secret_encrypted, enabled FROM tf_oidc_providers WHERE name = $1', &
+                  params, row, error)
+    if (allocated(error)) return
+    if (row%rows() /= 1) return
+    found = .true.
+    issuer = row%as_text(1, 'issuer')
+    client_id = row%as_text(1, 'client_id')
+    enabled = row%as_logical(1, 'enabled')
+    call decrypt_secret(row%as_text(1, 'client_secret_encrypted'), 'oidc:'//name, app_key, client_secret, error)
+  end subroutine load_oidc_provider
 
   function redirect_uri(provider) result(uri)
     type(provider_t), intent(in) :: provider
@@ -137,6 +287,10 @@ contains
     p = provider_index(request%param('provider'))
     if (p == 0) then
       call response%problem(404, 'Proveedor de login desconocido')
+      return
+    end if
+    if (len(public_url) == 0) then
+      call response%problem(503, 'Falta PUBLIC_URL: sin ella no se puede armar la URL de retorno')
       return
     end if
     call discover(providers(p), error)
@@ -246,6 +400,8 @@ contains
     call resolve_user(providers(p)%name, claims, user_id, error)
     if (allocated(error)) then
       if (error%code == 'oidc.no_account') then
+        call audit(request, 'auth.oidc_denied', 'provider', providers(p)%name, '{"reason":'// &
+                   json_string(error%message)//'}')
         call response%problem(403, error%message)
       else
         call log_error('oidc '//providers(p)%name//': '//error%code//': '//error%message)
@@ -259,6 +415,8 @@ contains
       return
     end if
     call log_info('oidc login via '//providers(p)%name//', user '//to_text(int(user_id)))
+    call audit(request, 'auth.oidc_login', 'user', to_text(int(user_id)), '{"provider":'// &
+               json_string(providers(p)%name)//'}')
     call response%redirect(return_to)
   end subroutine finish_login
 

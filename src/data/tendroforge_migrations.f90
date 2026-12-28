@@ -59,7 +59,7 @@ contains
     if (.not. allocated(error)) call apply_pending('el framework', FRAMEWORK_TABLE, builtin, error)
     if (.not. allocated(error)) call apply_pending(directory, APP_TABLE, files, error)
     call db_execute('SELECT pg_advisory_unlock('//LOCK_KEY//')', error=ignored)
-    call disconnect()
+    call db_disconnect()
   end subroutine run_migrations
 
   subroutine framework_migrations(builtin)
@@ -71,13 +71,6 @@ contains
       call framework_migration(i, builtin(i)%version, builtin(i)%name, builtin(i)%script)
     end do
   end subroutine framework_migrations
-
-  !> Cierra la conexión del maestro; los workers abren la suya en la primera consulta.
-  subroutine disconnect()
-    if (.not. c_associated(connection)) return
-    call pq_finish(connection)
-    connection = c_null_ptr
-  end subroutine disconnect
 
   subroutine apply_pending(source, table, files, error)
     character(len=*), intent(in) :: source, table

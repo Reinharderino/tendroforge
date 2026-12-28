@@ -34,6 +34,8 @@ module tendroforge_config
     character(len=:), allocatable :: public_url           !< https://app.example.com, sin barra final
     type(oidc_provider_t), allocatable :: oidc(:)
     logical :: oidc_signup = .false.
+    character(len=:), allocatable :: admin_email  !< recibe el rol admin al arrancar; vacío: nadie
+    character(len=:), allocatable :: app_secret_key  !< 32 bytes ya decodificados; vacío: sin clave maestra
   end type config_t
 
   integer, parameter :: MAX_WORKERS = 256
@@ -91,8 +93,55 @@ contains
       call fail(error, 'config.invalid', 'FORWARDED_IP_HEADER debe ser un nombre de cabecera, como X-Real-IP')
       return
     end if
+    config%admin_email = read_text('ADMIN_EMAIL', '')
+    call read_secret_key(config, error)
+    if (allocated(error)) return
     call read_oidc(config, error)
   end subroutine load_config
+
+  !> APP_SECRET_KEY: 32 bytes en base64 o base64url (openssl rand -base64 32). Cifra los secretos que se
+  !> guardan en la base, como los de los proveedores OIDC administrados desde el panel.
+  subroutine read_secret_key(config, error)
+    type(config_t), intent(inout) :: config
+    type(error_t), allocatable, intent(out) :: error
+    character(len=:), allocatable :: text, translated
+    integer :: i, value, bits, accumulator, used, length
+
+    config%app_secret_key = ''
+    text = read_text('APP_SECRET_KEY', '')
+    if (len(text) == 0) return
+    ! base64 estándar o base64url, con o sin relleno: se normaliza al alfabeto url.
+    translated = text
+    do i = 1, len(text)
+      if (text(i:i) == '+') translated(i:i) = '-'
+      if (text(i:i) == '/') translated(i:i) = '_'
+    end do
+    length = len(translated)
+    do while (length > 0)
+      if (translated(length:length) /= '=') exit
+      length = length - 1
+    end do
+    if (length /= 43 .or. verify(translated(:length), &
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_') /= 0) then
+      call fail(error, 'config.invalid', 'APP_SECRET_KEY debe ser de 32 bytes en base64 (openssl rand -base64 32)')
+      return
+    end if
+    deallocate (config%app_secret_key)
+    allocate (character(len=32) :: config%app_secret_key)
+    used = 0
+    bits = 0
+    accumulator = 0
+    do i = 1, length
+      value = index('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_', translated(i:i)) - 1
+      accumulator = ior(ishft(iand(accumulator, 65535), 6), value)
+      bits = bits + 6
+      if (bits >= 8) then
+        bits = bits - 8
+        used = used + 1
+        config%app_secret_key(used:used) = char(iand(ishft(accumulator, -bits), 255))
+      end if
+    end do
+  end subroutine read_secret_key
 
   !> OIDC_PROVIDERS=google,entra y, por cada uno, OIDC_GOOGLE_ISSUER, OIDC_GOOGLE_CLIENT_ID y
   !> OIDC_GOOGLE_CLIENT_SECRET (este último desde un secreto). Exige PUBLIC_URL para armar redirect_uri.

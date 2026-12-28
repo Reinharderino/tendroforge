@@ -78,6 +78,8 @@ valgrind en `check.sh` lo detecta.
 | `OIDC_PROVIDERS` | vacío | Proveedores de login OIDC, como `google,entra` |
 | `OIDC_<NOMBRE>_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | | Por proveedor. El secreto, desde un Secret |
 | `OIDC_SIGNUP` | `false` | `true` crea cuentas nuevas al entrar con OIDC; si no, solo entran cuentas existentes |
+| `APP_SECRET_KEY` | vacío | 32 bytes en base64 (`openssl rand -base64 32`), desde un Secret. Cifra los secretos guardados en la base |
+| `ADMIN_EMAIL` | vacío | Al arrancar, esa cuenta recibe el rol `admin` (queda auditado) |
 | `FORWARDED_IP_HEADER` | vacío | Detrás de un proxy, la cabecera con la IP real (`X-Real-IP`). El proxy debe sobrescribirla siempre |
 
 Un valor inválido impide arrancar. Los nombres no llevan prefijo, igual que las variables estándar de
@@ -145,6 +147,33 @@ call assign_role(user_id, 'editor', error)           ! vale desde la siguiente p
 
 Para reglas finas (solo el dueño, por ejemplo), el handler combina `has_permission` con sus datos.
 
+`assign_role(user_id, 'editor', error, expires_at='2027-01-31T18:00:00Z')` asigna un rol con vencimiento:
+al llegar la fecha, el permiso desaparece solo. `use_admin(app, config, error)`, al final de `main`,
+registra en `tf_permissions` los permisos que declaran las rutas, mantiene el rol `admin` con todos los
+`admin.*` y se lo asigna a `ADMIN_EMAIL`.
+
+Clientes de API (integraciones sin usuario humano), con OAuth2 client credentials:
+
+```fortran
+call use_api_clients(app, config)                    ! registra POST /oauth/token
+call create_api_client('erp-nocturno', client_id, secret, id, error)   ! el secreto se ve solo aquí
+call assign_client_role(id, 'lector-inventario', error, expires_at='2027-06-30T00:00:00Z')
+```
+
+```sh
+curl -u "$CLIENT_ID:$SECRET" -d grant_type=client_credentials https://app.example.com/oauth/token
+curl -H "Authorization: Bearer $TOKEN" https://app.example.com/inventario
+```
+
+El token dura una hora y se guarda hasheado. Los permisos vienen de los roles del cliente, y las rutas
+con `permission=` los comprueban igual que con los usuarios. Las peticiones con Bearer no pasan por
+CSRF ni por el chequeo de `Origin`, porque no viajan con cookies. `rotate_client_secret` y
+`disable_api_client` revocan sus tokens al instante.
+
+Auditoría: `audit(request, 'pedidos.anulado', 'pedido', to_text(id), '{"motivo":"..."}')` agrega una fila
+a `tf_audit_log` con el actor, la IP y el request id. El framework ya audita logins correctos, fallidos y
+bloqueados, logouts, cambios de contraseña y logins OIDC.
+
 - Contraseñas con Argon2id (parámetros de OWASP), de al menos 12 caracteres. Si cambian los parámetros,
   el hash se rehace en el siguiente login.
 - La sesión es un token de 256 bits en la cookie `__Host-tf_session` (HttpOnly, Secure, SameSite=Lax);
@@ -178,6 +207,11 @@ redirige a `/panel` (solo se aceptan rutas de la propia app).
   `aud`, `azp`, `exp`, `iat` y `nonce`.
 - Una identidad nueva se vincula a una cuenta existente con el mismo email solo si el proveedor indica
   `email_verified: true`. Con `OIDC_SIGNUP=false`, quien no tenga cuenta recibe 403.
+
+Los proveedores también se pueden guardar en la base, sin tocar el despliegue:
+`save_oidc_provider('keycloak', issuer, client_id, client_secret, .true., error)`. El secreto se cifra con
+AES-256-GCM y `APP_SECRET_KEY`, atado al nombre del proveedor: copiado a otra fila no se descifra. Los
+del entorno tienen prioridad y sus nombres quedan reservados.
 
 ### Frontend en otro origen (React, Vue...)
 

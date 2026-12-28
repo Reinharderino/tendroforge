@@ -21,7 +21,7 @@ module tendroforge_database
   implicit none
   private
   public :: sql_params_t, result_t, use_database
-  public :: db_query, db_execute, db_begin, db_commit, db_rollback, run_migrations
+  public :: db_query, db_execute, db_begin, db_commit, db_rollback, run_migrations, db_disconnect
 
   integer, parameter :: NOT_IN_TRANSACTION = 0, FAILED_TRANSACTION = 2
   integer, parameter :: INITIAL_PARAMS = 8, INITIAL_BUFFER = 256
@@ -246,6 +246,14 @@ contains
     end if
     call db_execute('COMMIT', error=error)
   end subroutine db_commit
+
+  !> Cierra la conexión de este proceso; la próxima consulta abre otra. El maestro la llama antes del
+  !> fork para que ningún worker herede su socket.
+  subroutine db_disconnect()
+    if (.not. c_associated(connection)) return
+    call pq_finish(connection)
+    connection = c_null_ptr
+  end subroutine db_disconnect
 
   !> No falla: si no hay transacción o la conexión se cortó, no queda nada que revertir.
   subroutine db_rollback()

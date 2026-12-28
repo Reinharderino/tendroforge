@@ -7,13 +7,16 @@ module tendroforge_crypto
   implicit none
   private
   public :: hash_password, verify_password, needs_rehash, sha256_hex, sha256_bytes, random_token, random_bytes, &
-            secure_equals, base64url_encode, base64url_decode, pkce_challenge
+            secure_equals, base64url_encode, base64url_decode, base64_decode, pkce_challenge, &
+            aes_gcm_seal, encrypt_secret, decrypt_secret, KEY_BYTES
 
   !> Parámetros de OWASP para Argon2id: 19 MiB, 2 pasadas, 1 carril (~50 ms por login). Con N workers
   !> hasheando a la vez se usan hasta N x 19 MiB. Si se cambian, needs_rehash avisa en el siguiente login.
   integer, parameter :: PASSES = 2, MEMORY_KIB = 19456, LANES = 1
   character(len=*), parameter :: CURRENT_PREFIX = '$argon2id$v=19$m=19456,t=2,p=1$'
   integer, parameter :: ENCODED_SIZE = 160, TOKEN_BYTES = 32
+  integer, parameter :: KEY_BYTES = 32, NONCE_BYTES = 12, TAG_BYTES = 16
+  character(len=*), parameter :: SECRET_FORMAT = 'v1:'  !< el prefijo permite cambiar de formato o rotar la clave
   character(len=*), parameter :: BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
   character(len=*), parameter :: HEX = '0123456789abcdef'
 
@@ -41,6 +44,20 @@ module tendroforge_crypto
       integer(c_int), value :: length
       integer(c_signed_char), intent(out) :: digest(*)
     end function tendroforge_sha256
+    integer(c_int) function tendroforge_aes_gcm_encrypt(key, nonce, aad, aad_length, plain, plain_length, cipher, &
+                                                        tag) bind(C)
+      import :: c_char, c_int
+      character(kind=c_char), intent(in) :: key(*), nonce(*), aad(*), plain(*)
+      integer(c_int), value :: aad_length, plain_length
+      character(kind=c_char), intent(out) :: cipher(*), tag(*)
+    end function tendroforge_aes_gcm_encrypt
+    integer(c_int) function tendroforge_aes_gcm_decrypt(key, nonce, aad, aad_length, cipher, cipher_length, tag, &
+                                                        plain) bind(C)
+      import :: c_char, c_int
+      character(kind=c_char), intent(in) :: key(*), nonce(*), aad(*), cipher(*), tag(*)
+      integer(c_int), value :: aad_length, cipher_length
+      character(kind=c_char), intent(out) :: plain(*)
+    end function tendroforge_aes_gcm_decrypt
     integer(c_int) function tendroforge_secure_equals(a, b, length) bind(C)
       import :: c_char, c_int
       character(kind=c_char), intent(in) :: a(*), b(*)
@@ -170,6 +187,76 @@ contains
     end subroutine put
 
   end function base64url_encode
+
+  !> AES-256-GCM con un nonce dado: devuelve cifrado seguido del tag. Para vectores de prueba y para
+  !> encrypt_secret; nunca reutilices un nonce con la misma clave.
+  function aes_gcm_seal(key, nonce, aad, plaintext) result(sealed)
+    character(len=*), intent(in) :: key, nonce, aad, plaintext
+    character(len=:), allocatable :: sealed
+    character(len=max(len(plaintext), 1)) :: cipher
+    character(len=TAG_BYTES) :: tag
+
+    if (len(key) /= KEY_BYTES .or. len(nonce) /= NONCE_BYTES) error stop 'tendroforge: clave o nonce de largo inválido'
+    if (tendroforge_aes_gcm_encrypt(key, nonce, aad//' ', len(aad, c_int), plaintext//' ', len(plaintext, c_int), &
+                                    cipher, tag) == 0) error stop 'tendroforge: AES-GCM falló'
+    sealed = cipher(:len(plaintext))//tag
+  end function aes_gcm_seal
+
+  !> Cifra un secreto para guardarlo en la base. `aad` lo ata a su contexto (por ejemplo, el nombre del
+  !> proveedor): descifrarlo con otro AAD falla, así que copiarlo a otra fila no sirve.
+  function encrypt_secret(plaintext, aad, key) result(token)
+    character(len=*), intent(in) :: plaintext, aad, key
+    character(len=:), allocatable :: token, nonce
+    nonce = random_bytes(NONCE_BYTES)
+    token = SECRET_FORMAT//base64url_encode(nonce//aes_gcm_seal(key, nonce, aad, plaintext))
+  end function encrypt_secret
+
+  !> Falla con crypto.decrypt si el texto, el AAD o la clave no corresponden.
+  subroutine decrypt_secret(token, aad, key, plaintext, error)
+    character(len=*), intent(in) :: token, aad, key
+    character(len=:), allocatable, intent(out) :: plaintext
+    type(error_t), allocatable, intent(out) :: error
+    character(len=:), allocatable :: raw
+    character(len=:), allocatable :: buffer
+    integer :: cipher_length
+
+    plaintext = ''
+    if (len(key) /= KEY_BYTES .or. index(token, SECRET_FORMAT) /= 1) then
+      call fail(error, 'crypto.decrypt', 'El secreto cifrado no tiene un formato conocido')
+      return
+    end if
+    call base64url_decode(token(len(SECRET_FORMAT) + 1:), raw, error)
+    if (allocated(error) .or. len(raw) < NONCE_BYTES + TAG_BYTES) then
+      call fail(error, 'crypto.decrypt', 'El secreto cifrado está dañado')
+      return
+    end if
+    cipher_length = len(raw) - NONCE_BYTES - TAG_BYTES
+    allocate (character(len=max(cipher_length, 1)) :: buffer)
+    if (tendroforge_aes_gcm_decrypt(key, raw(:NONCE_BYTES), aad//' ', len(aad, c_int), &
+                                    raw(NONCE_BYTES + 1:)//' ', int(cipher_length, c_int), &
+                                    raw(len(raw) - TAG_BYTES + 1:), buffer) == 0) then
+      call fail(error, 'crypto.decrypt', 'No se pudo descifrar el secreto: la clave o los datos no corresponden')
+      return
+    end if
+    plaintext = buffer(:cipher_length)
+  end subroutine decrypt_secret
+
+  !> base64 estándar (RFC 4648, sección 4), como el de HTTP Basic.
+  subroutine base64_decode(text, data, error)
+    character(len=*), intent(in) :: text
+    character(len=:), allocatable, intent(out) :: data
+    type(error_t), allocatable, intent(out) :: error
+    character(len=len(text)) :: translated
+    integer :: i
+
+    translated = text
+    do i = 1, len(text)
+      if (text(i:i) == '+') translated(i:i) = '-'
+      if (text(i:i) == '/') translated(i:i) = '_'
+      if (text(i:i) == '-' .or. text(i:i) == '_') translated(i:i) = '!'  ! no pertenecen al estándar
+    end do
+    call base64url_decode(translated, data, error)
+  end subroutine base64_decode
 
   !> Acepta el relleno `=` final (algunos emisores lo ponen); rechaza el alfabeto estándar.
   subroutine base64url_decode(text, data, error)
