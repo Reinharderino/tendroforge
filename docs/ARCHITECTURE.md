@@ -132,6 +132,9 @@ src/greetings/
   nuestro parser JSON; liboauth2 traía cjose, jansson y un diseño pensado para módulos de servidores web.
   El ID token no se verifica por firma porque llega directo del token endpoint por TLS verificado, como
   admite OIDC Core 3.1.3.7.
+- **Secretos cifrados en la base.** AES-256-GCM (OpenSSL) con una clave maestra (`APP_SECRET_KEY`) que
+  nunca toca la base, nonce aleatorio por cifrado y el contexto como AAD (`oidc:<nombre>`), para que un
+  secreto copiado a otra fila no se descifre. El formato lleva versión (`v1:`) para poder rotar la clave.
 - **Valgrind en la CI.** gfortran 13 y 14 pierden memoria con constructores de arreglos de tipos con
   componentes allocatable; las pruebas corren bajo valgrind para que cualquier fuga, conocida o de un
   compilador nuevo, rompa la CI y no llegue a producción.

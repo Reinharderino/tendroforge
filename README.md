@@ -78,6 +78,7 @@ valgrind en `check.sh` lo detecta.
 | `OIDC_PROVIDERS` | vacío | Proveedores de login OIDC, como `google,entra` |
 | `OIDC_<NOMBRE>_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | | Por proveedor. El secreto, desde un Secret |
 | `OIDC_SIGNUP` | `false` | `true` crea cuentas nuevas al entrar con OIDC; si no, solo entran cuentas existentes |
+| `APP_SECRET_KEY` | vacío | 32 bytes en base64 (`openssl rand -base64 32`), desde un Secret. Cifra los secretos guardados en la base |
 | `ADMIN_EMAIL` | vacío | Al arrancar, esa cuenta recibe el rol `admin` (queda auditado) |
 | `FORWARDED_IP_HEADER` | vacío | Detrás de un proxy, la cabecera con la IP real (`X-Real-IP`). El proxy debe sobrescribirla siempre |
 
@@ -206,6 +207,11 @@ redirige a `/panel` (solo se aceptan rutas de la propia app).
   `aud`, `azp`, `exp`, `iat` y `nonce`.
 - Una identidad nueva se vincula a una cuenta existente con el mismo email solo si el proveedor indica
   `email_verified: true`. Con `OIDC_SIGNUP=false`, quien no tenga cuenta recibe 403.
+
+Los proveedores también se pueden guardar en la base, sin tocar el despliegue:
+`save_oidc_provider('keycloak', issuer, client_id, client_secret, .true., error)`. El secreto se cifra con
+AES-256-GCM y `APP_SECRET_KEY`, atado al nombre del proveedor: copiado a otra fila no se descifra. Los
+del entorno tienen prioridad y sus nombres quedan reservados.
 
 ### Frontend en otro origen (React, Vue...)
 
