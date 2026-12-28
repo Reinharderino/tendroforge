@@ -34,6 +34,7 @@ module tendroforge_config
     character(len=:), allocatable :: public_url           !< https://app.example.com, sin barra final
     type(oidc_provider_t), allocatable :: oidc(:)
     logical :: oidc_signup = .false.
+    character(len=:), allocatable :: admin_email  !< recibe el rol admin al arrancar; vacío: nadie
   end type config_t
 
   integer, parameter :: MAX_WORKERS = 256
@@ -91,6 +92,7 @@ contains
       call fail(error, 'config.invalid', 'FORWARDED_IP_HEADER debe ser un nombre de cabecera, como X-Real-IP')
       return
     end if
+    config%admin_email = read_text('ADMIN_EMAIL', '')
     call read_oidc(config, error)
   end subroutine load_config
 

@@ -14,6 +14,7 @@ module tendroforge_oidc
   use, intrinsic :: iso_c_binding, only: c_long, c_ptr, c_null_ptr
   use, intrinsic :: iso_fortran_env, only: int64
   use tendroforge_app, only: app_t
+  use tendroforge_audit, only: audit
   use tendroforge_auth, only: start_session
   use tendroforge_config, only: config_t
   use tendroforge_crypto, only: base64url_decode, pkce_challenge, random_token, secure_equals, sha256_hex
@@ -23,7 +24,7 @@ module tendroforge_oidc
   use tendroforge_http, only: request_t, response_t
   use tendroforge_json, only: json_parse, json_t
   use tendroforge_log, only: log_error, log_info
-  use tendroforge_text, only: to_text
+  use tendroforge_text, only: json_string, to_text
   use tendroforge_url, only: percent_encode
   implicit none
   private
@@ -246,6 +247,8 @@ contains
     call resolve_user(providers(p)%name, claims, user_id, error)
     if (allocated(error)) then
       if (error%code == 'oidc.no_account') then
+        call audit(request, 'auth.oidc_denied', 'provider', providers(p)%name, '{"reason":'// &
+                   json_string(error%message)//'}')
         call response%problem(403, error%message)
       else
         call log_error('oidc '//providers(p)%name//': '//error%code//': '//error%message)
@@ -259,6 +262,8 @@ contains
       return
     end if
     call log_info('oidc login via '//providers(p)%name//', user '//to_text(int(user_id)))
+    call audit(request, 'auth.oidc_login', 'user', to_text(int(user_id)), '{"provider":'// &
+               json_string(providers(p)%name)//'}')
     call response%redirect(return_to)
   end subroutine finish_login
 

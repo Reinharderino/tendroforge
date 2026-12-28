@@ -22,6 +22,7 @@ module tendroforge_http
     character(len=:), allocatable :: client_ip    !< del socket, o del proxy de confianza (FORWARDED_IP_HEADER)
     ! Identidad: la fija el middleware de sesiones (use_sessions). Un handler no debe escribirla.
     integer(int64) :: user_id = 0                 !< 0: anónimo
+    integer(int64) :: client_id = 0               !< cliente de API autenticado con un token Bearer; 0: ninguno
     character(len=:), allocatable :: csrf_token   !< de la sesión; vacío si no hay
     character(len=:), allocatable :: permissions  !< " a b c ": separados y rodeados por espacios
     type(pair_list_t) :: query

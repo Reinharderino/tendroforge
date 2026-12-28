@@ -1,7 +1,7 @@
 !> Raíz de composición: el único lugar que conoce todos los módulos.
 program main
   use tendroforge, only: app_t, config_t, error_t, load_config, log_error, register_health, run_server, use_cors, &
-                         use_database, use_oidc, use_sessions
+                         use_admin, use_database, use_oidc, use_sessions
   use accounts_http, only: register_accounts
   use accounts_pages, only: register_account_pages
   use greetings_http, only: register_greetings
@@ -23,6 +23,10 @@ program main
     call register_greetings(app)
     call register_accounts(app)
     call register_account_pages(app)
+    ! Al final, con todas las rutas registradas: sincroniza permisos y el primer administrador.
+    call use_admin(app, config, error)
+  end if
+  if (.not. allocated(error)) then
     call run_server(app, config, error)
   end if
   if (allocated(error)) then

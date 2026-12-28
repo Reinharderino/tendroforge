@@ -20,6 +20,7 @@
 module tendroforge_auth
   use, intrinsic :: iso_fortran_env, only: int64
   use tendroforge_app, only: app_t, next_t
+  use tendroforge_audit, only: audit
   use tendroforge_config, only: config_t
   use tendroforge_crypto, only: hash_password, needs_rehash, random_token, secure_equals, sha256_hex, &
                                 verify_password
@@ -182,11 +183,14 @@ contains
   subroutine grant_permission(role, permission, error)
     character(len=*), intent(in) :: role, permission
     type(error_t), allocatable, intent(out) :: error
-    type(sql_params_t) :: params
+    type(sql_params_t) :: params, catalog
     integer :: affected
 
     if (.not. is_name(role, error)) return
     if (.not. is_name(permission, error)) return
+    call catalog%add(permission)
+    call db_execute('INSERT INTO tf_permissions (name) VALUES ($1) ON CONFLICT DO NOTHING', catalog, error)
+    if (allocated(error)) return
     call params%add(role)
     call params%add(permission)
     call db_execute('INSERT INTO tf_role_permissions (role_id, permission) SELECT id, $2 FROM tf_roles '// &
@@ -194,11 +198,14 @@ contains
     if (.not. allocated(error)) call require_role(role, error)
   end subroutine grant_permission
 
-  !> Vale desde la siguiente petición del usuario: los permisos se leen con la sesión.
-  subroutine assign_role(user_id, role, error)
+  !> Vale desde la siguiente petición del usuario: los permisos se leen con la sesión. Con `expires_at`
+  !> (ISO 8601, como 2027-01-31T18:00:00Z) el rol vence solo; volver a asignarlo cambia el vencimiento.
+  subroutine assign_role(user_id, role, error, expires_at, granted_by)
     integer(int64), intent(in) :: user_id
     character(len=*), intent(in) :: role
     type(error_t), allocatable, intent(out) :: error
+    character(len=*), intent(in), optional :: expires_at
+    integer(int64), intent(in), optional :: granted_by
     type(sql_params_t) :: params
 
     if (.not. is_name(role, error)) return
@@ -206,8 +213,27 @@ contains
     if (allocated(error)) return
     call params%add(user_id)
     call params%add(role)
-    call db_execute('INSERT INTO tf_user_roles (user_id, role_id) SELECT $1, id FROM tf_roles WHERE name = $2 '// &
-                    'ON CONFLICT DO NOTHING', params, error)
+    if (present(expires_at)) then
+      if (len(expires_at) > 0) then
+        call params%add(expires_at)
+      else
+        call params%add_null()
+      end if
+    else
+      call params%add_null()
+    end if
+    if (present(granted_by)) then
+      call params%add(granted_by)
+    else
+      call params%add_null()
+    end if
+    call db_execute('INSERT INTO tf_user_roles (user_id, role_id, expires_at, granted_by) '// &
+                    'SELECT $1, id, $3::timestamptz, $4 FROM tf_roles WHERE name = $2 '// &
+                    'ON CONFLICT (user_id, role_id) DO UPDATE SET expires_at = EXCLUDED.expires_at, '// &
+                    'granted_by = EXCLUDED.granted_by, granted_at = now()', params, error)
+    if (allocated(error)) then
+      if (error%code == 'db.error') call fail(error, 'auth.invalid_date', 'La fecha de vencimiento no es válida')
+    end if
   end subroutine assign_role
 
   subroutine remove_role(user_id, role, error)
@@ -259,7 +285,10 @@ contains
     email_key = 'email:'//to_lower(trim(email))
     ip_key = 'ip:'//request%client_ip
     if (is_throttled(email_key, ip_key, error)) then
-      if (.not. allocated(error)) call fail(error, 'auth.throttled', 'Demasiados intentos; espera unos minutos')
+      if (.not. allocated(error)) then
+        call fail(error, 'auth.throttled', 'Demasiados intentos; espera unos minutos')
+        call audit(request, 'auth.login_throttled', 'email', to_lower(trim(email)))
+      end if
       return
     end if
 
@@ -280,6 +309,7 @@ contains
       call record_failure(email_key, EMAIL_FAILURE_LIMIT)
       if (len(request%client_ip) > 0) call record_failure(ip_key, IP_FAILURE_LIMIT)
       call fail(error, 'auth.invalid_credentials', 'Email o contraseña incorrectos')
+      call audit(request, 'auth.login_failed', 'email', to_lower(trim(email)))
       return
     end if
 
@@ -296,6 +326,7 @@ contains
       if (allocated(error)) deallocate (error)
     end if
     call start_session(request, response, user_id, error)
+    if (.not. allocated(error)) call audit(request, 'auth.login', 'user', to_text(int(user_id)))
   end subroutine login
 
   !> Cambia la contraseña de quien tiene la sesión. Exige la actual (una sesión robada no basta), cierra
@@ -346,6 +377,7 @@ contains
     call clear_failures(key)
     call revoke_sessions(request%user_id, error)
     if (.not. allocated(error)) call start_session(request, response, request%user_id, error)
+    if (.not. allocated(error)) call audit(request, 'auth.password_changed', 'user', to_text(int(request%user_id)))
   end subroutine change_password
 
   !> Crea una sesión nueva y borra la que traía la petición: el token cambia en cada login. La usa login
@@ -375,6 +407,7 @@ contains
   subroutine logout(request, response)
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response
+    if (request%user_id > 0) call audit(request, 'auth.logout', 'user', to_text(int(request%user_id)))
     call forget_session(request%cookie(SESSION_COOKIE))
     call response%clear_cookie(SESSION_COOKIE)
   end subroutine logout
@@ -487,7 +520,8 @@ contains
     call db_query( &
       'SELECT s.user_id, s.csrf_token, s.last_seen_at < now() - interval '''//to_text(TOUCH_AFTER_S)// &
       ' seconds'' AS stale, coalesce((SELECT string_agg(DISTINCT rp.permission, '' '') FROM tf_user_roles ur '// &
-      'JOIN tf_role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = s.user_id), '''') AS permissions '// &
+      'JOIN tf_role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = s.user_id '// &
+      'AND (ur.expires_at IS NULL OR ur.expires_at > now())), '''') AS permissions '// &
       'FROM tf_sessions s JOIN tf_users u ON u.id = s.user_id '// &
       'WHERE s.token_hash = $1 AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(secs => $2) '// &
       'AND NOT u.disabled', params, session, error)

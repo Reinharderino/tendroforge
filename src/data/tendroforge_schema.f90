@@ -18,7 +18,7 @@ module tendroforge_schema
 contains
 
   pure integer function framework_migration_count()
-    framework_migration_count = 2
+    framework_migration_count = 3
   end function framework_migration_count
 
   subroutine framework_migration(position, version, name, script)
@@ -94,6 +94,77 @@ contains
         '  expires_at timestamptz NOT NULL'//NL// &
         ');'//NL// &
         'CREATE INDEX tf_oidc_states_expires ON tf_oidc_states (expires_at);'//NL
+    case (3)
+      version = 3
+      name = '0003_administracion'
+      script = &
+        '-- Catálogo de permisos: los declara el código (declared) o se crean desde la administración.'//NL// &
+        'CREATE TABLE tf_permissions ('//NL// &
+        '  name text PRIMARY KEY CHECK (name ~ ''^[a-z0-9._:-]{1,100}$''),'//NL// &
+        '  description text NOT NULL DEFAULT '''','//NL// &
+        '  declared boolean NOT NULL DEFAULT false,'//NL// &
+        '  created_at timestamptz NOT NULL DEFAULT now()'//NL// &
+        ');'//NL// &
+        'INSERT INTO tf_permissions (name) SELECT DISTINCT permission FROM tf_role_permissions;'//NL// &
+        'ALTER TABLE tf_role_permissions ADD CONSTRAINT tf_role_permissions_permission_fk'//NL// &
+        '  FOREIGN KEY (permission) REFERENCES tf_permissions (name) ON DELETE CASCADE ON UPDATE CASCADE;'//NL// &
+        'ALTER TABLE tf_roles ADD COLUMN description text NOT NULL DEFAULT '''';'//NL// &
+        '-- Roles con vencimiento: expires_at NULL es permanente.'//NL// &
+        'ALTER TABLE tf_user_roles ADD COLUMN expires_at timestamptz;'//NL// &
+        'ALTER TABLE tf_user_roles ADD COLUMN granted_by bigint REFERENCES tf_users ON DELETE SET NULL;'//NL// &
+        'ALTER TABLE tf_user_roles ADD COLUMN granted_at timestamptz NOT NULL DEFAULT now();'//NL// &
+        '-- Clientes de API (OAuth2 client credentials): el secreto se guarda con Argon2id.'//NL// &
+        'CREATE TABLE tf_api_clients ('//NL// &
+        '  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,'//NL// &
+        '  name text NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 100),'//NL// &
+        '  client_id text NOT NULL UNIQUE,'//NL// &
+        '  secret_hash text NOT NULL,'//NL// &
+        '  disabled boolean NOT NULL DEFAULT false,'//NL// &
+        '  created_by bigint REFERENCES tf_users ON DELETE SET NULL,'//NL// &
+        '  created_at timestamptz NOT NULL DEFAULT now(),'//NL// &
+        '  last_used_at timestamptz'//NL// &
+        ');'//NL// &
+        'CREATE TABLE tf_api_client_roles ('//NL// &
+        '  client_id bigint NOT NULL REFERENCES tf_api_clients ON DELETE CASCADE,'//NL// &
+        '  role_id bigint NOT NULL REFERENCES tf_roles ON DELETE CASCADE,'//NL// &
+        '  expires_at timestamptz,'//NL// &
+        '  PRIMARY KEY (client_id, role_id)'//NL// &
+        ');'//NL// &
+        '-- Tokens Bearer de corta vida: como las sesiones, solo su SHA-256.'//NL// &
+        'CREATE TABLE tf_api_tokens ('//NL// &
+        '  token_hash text PRIMARY KEY,'//NL// &
+        '  client_id bigint NOT NULL REFERENCES tf_api_clients ON DELETE CASCADE,'//NL// &
+        '  created_at timestamptz NOT NULL DEFAULT now(),'//NL// &
+        '  expires_at timestamptz NOT NULL'//NL// &
+        ');'//NL// &
+        'CREATE INDEX tf_api_tokens_expires ON tf_api_tokens (expires_at);'//NL// &
+        '-- Proveedores OIDC administrados desde el panel. El secreto va cifrado con AES-256-GCM y la clave'//NL// &
+        '-- maestra (APP_SECRET_KEY), que nunca se guarda en la base.'//NL// &
+        'CREATE TABLE tf_oidc_providers ('//NL// &
+        '  name text PRIMARY KEY CHECK (name ~ ''^[a-z0-9_]{1,40}$''),'//NL// &
+        '  issuer text NOT NULL,'//NL// &
+        '  client_id text NOT NULL,'//NL// &
+        '  client_secret_encrypted text NOT NULL,'//NL// &
+        '  enabled boolean NOT NULL DEFAULT true,'//NL// &
+        '  created_at timestamptz NOT NULL DEFAULT now(),'//NL// &
+        '  updated_at timestamptz NOT NULL DEFAULT now()'//NL// &
+        ');'//NL// &
+        '-- Auditoría: solo se agregan filas. actor_* NULL es el sistema (arranque, por ejemplo).'//NL// &
+        'CREATE TABLE tf_audit_log ('//NL// &
+        '  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,'//NL// &
+        '  at timestamptz NOT NULL DEFAULT now(),'//NL// &
+        '  actor_user_id bigint REFERENCES tf_users ON DELETE SET NULL,'//NL// &
+        '  actor_client_id bigint REFERENCES tf_api_clients ON DELETE SET NULL,'//NL// &
+        '  action text NOT NULL,'//NL// &
+        '  target_type text NOT NULL DEFAULT '''','//NL// &
+        '  target_id text NOT NULL DEFAULT '''','//NL// &
+        '  details jsonb NOT NULL DEFAULT ''{}'','//NL// &
+        '  ip text NOT NULL DEFAULT '''','//NL// &
+        '  request_id text NOT NULL DEFAULT '''''//NL// &
+        ');'//NL// &
+        'CREATE INDEX tf_audit_log_at ON tf_audit_log (at DESC);'//NL// &
+        'CREATE INDEX tf_audit_log_actor ON tf_audit_log (actor_user_id, at DESC);'//NL// &
+        'CREATE INDEX tf_audit_log_target ON tf_audit_log (target_type, target_id, at DESC);'//NL
     case default
       error stop 'tendroforge: migración del framework inexistente'
     end select

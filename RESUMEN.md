@@ -17,7 +17,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | 1. Base, servidor HTTP y contenedor | Hecha |
 | 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | Hecha |
 | 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Hecha |
-| 4. Un CRUD completo a mano, como referencia | Pendiente |
+| 4. Administración del sistema base (usuarios, roles, permisos, vencimientos, auditoría, clientes de API, OIDC) | En curso: catálogo, vencimientos y auditoría hechos |
 | 5. Generador: `new app` y `scaffold <tabla>`, contratos protobuf | Pendiente |
 
 ## Qué funciona hoy

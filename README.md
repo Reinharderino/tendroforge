@@ -78,6 +78,7 @@ valgrind en `check.sh` lo detecta.
 | `OIDC_PROVIDERS` | vacío | Proveedores de login OIDC, como `google,entra` |
 | `OIDC_<NOMBRE>_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | | Por proveedor. El secreto, desde un Secret |
 | `OIDC_SIGNUP` | `false` | `true` crea cuentas nuevas al entrar con OIDC; si no, solo entran cuentas existentes |
+| `ADMIN_EMAIL` | vacío | Al arrancar, esa cuenta recibe el rol `admin` (queda auditado) |
 | `FORWARDED_IP_HEADER` | vacío | Detrás de un proxy, la cabecera con la IP real (`X-Real-IP`). El proxy debe sobrescribirla siempre |
 
 Un valor inválido impide arrancar. Los nombres no llevan prefijo, igual que las variables estándar de
@@ -144,6 +145,15 @@ call assign_role(user_id, 'editor', error)           ! vale desde la siguiente p
 ```
 
 Para reglas finas (solo el dueño, por ejemplo), el handler combina `has_permission` con sus datos.
+
+`assign_role(user_id, 'editor', error, expires_at='2027-01-31T18:00:00Z')` asigna un rol con vencimiento:
+al llegar la fecha, el permiso desaparece solo. `use_admin(app, config, error)`, al final de `main`,
+registra en `tf_permissions` los permisos que declaran las rutas, mantiene el rol `admin` con todos los
+`admin.*` y se lo asigna a `ADMIN_EMAIL`.
+
+Auditoría: `audit(request, 'pedidos.anulado', 'pedido', to_text(id), '{"motivo":"..."}')` agrega una fila
+a `tf_audit_log` con el actor, la IP y el request id. El framework ya audita logins correctos, fallidos y
+bloqueados, logouts, cambios de contraseña y logins OIDC.
 
 - Contraseñas con Argon2id (parámetros de OWASP), de al menos 12 caracteres. Si cambian los parámetros,
   el hash se rehace en el siguiente login.

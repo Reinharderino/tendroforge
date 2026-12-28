@@ -37,6 +37,7 @@ module tendroforge_app
     procedure :: delete => app_delete
     procedure :: use => app_use
     procedure :: handle
+    procedure :: declared_permissions
     procedure, private :: add_route
     procedure, private :: dispatch
   end type app_t
@@ -151,6 +152,22 @@ contains
     grown(size(grown)) = route
     call move_alloc(grown, self%routes)
   end subroutine add_route
+
+  !> Permisos que declaran las rutas, sin repetir, separados por espacios (sin AUTHENTICATED).
+  function declared_permissions(self) result(names)
+    class(app_t), intent(in) :: self
+    character(len=:), allocatable :: names
+    integer :: i
+
+    names = ' '
+    if (.not. allocated(self%routes)) return
+    do i = 1, size(self%routes)
+      associate (permission => self%routes(i)%permission)
+        if (len(permission) == 0 .or. permission == AUTHENTICATED) cycle
+        if (index(names, ' '//permission//' ') == 0) names = names//permission//' '
+      end associate
+    end do
+  end function declared_permissions
 
   !> Atiende una petición completa. Siempre deja una respuesta válida.
   subroutine handle(self, request, response)
