@@ -46,7 +46,7 @@ contains
     directory = 'assets'
     if (allocated(config%assets_dir)) directory = config%assets_dir
     call load(directory)
-    call app%get(ASSETS_PATH//'/{file}', serve)
+    call app%get(ASSETS_PATH//'/{file}', serve, summary='Fuentes y hoja de estilos del tema, con ETag.')
   end subroutine use_assets
 
   subroutine load(directory)

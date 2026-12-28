@@ -17,8 +17,10 @@ contains
     type(app_t), intent(inout) :: app
     call app%get('/', show_form)
     call app%post('/', submit_form)
-    call app%get('/api/hello/{name}', show_greeting)
-    call app%post('/api/hello', create_greeting)
+    call app%get('/api/hello/{name}', show_greeting, summary='Saluda a quien venga en el camino.', &
+                 response_example='{"message": "Hola, Ana"}')
+    call app%post('/api/hello', create_greeting, summary='Saluda a partir de un JSON.', &
+                  request_example='{"name": "Ana"}', response_example='{"message": "Hola, Ana"}')
   end subroutine register_greetings
 
   subroutine show_form(request, response)

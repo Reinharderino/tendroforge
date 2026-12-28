@@ -219,7 +219,7 @@ salen del mismo snapshot. Los clientes generan su código desde el `.proto` con 
    con OIDC.
 4. **En curso:** administración del sistema base. Hecho: catálogo de permisos, roles con vencimiento,
    auditoría, clientes de API (OAuth2 client credentials) y proveedores OIDC en la base con secretos
-   cifrados. Falta el panel `/admin`, escrito a mano: sus patrones repetidos son los candidatos a
+   cifrados, y la documentación de la API en `/_tf/api`, generada desde el registro de rutas. Falta el panel `/admin`, escrito a mano: sus patrones repetidos son los candidatos a
    extensiones del `.f90f` del generador.
 5. Generador: `new app`, `forge schema` y `forge build`, según [Generación desde la base](#generación-desde-la-base).
    De cada tabla salen el tipo Fortran, el CRUD declarado en su `.f90f` y un `.proto`, servido como

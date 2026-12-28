@@ -83,8 +83,10 @@ contains
     app_key = ''
     if (allocated(config%app_secret_key)) app_key = config%app_secret_key
     signup = config%oidc_signup
-    call app%get('/auth/oidc/{provider}/login', begin_login)
-    call app%get('/auth/oidc/{provider}/callback', finish_login)
+    call app%get('/auth/oidc/{provider}/login', begin_login, &
+                 summary='Redirige al proveedor OIDC. return_to: ruta local a la que volver tras el login.')
+    call app%get('/auth/oidc/{provider}/callback', finish_login, &
+                 summary='Vuelta desde el proveedor: valida el código, abre sesión y redirige a return_to.')
   end subroutine use_oidc
 
   integer function cached_index(name)

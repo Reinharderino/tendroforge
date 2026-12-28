@@ -157,6 +157,15 @@ al llegar la fecha, el permiso desaparece solo. `use_admin(app, config, error)`,
 registra en `tf_permissions` los permisos que declaran las rutas, mantiene el rol `admin` con todos los
 `admin.*` y se lo asigna a `ADMIN_EMAIL`.
 
+Documentación de la API, generada desde las rutas: cada ruta puede declarar una descripción y ejemplos
+JSON, que se validan al arrancar (un ejemplo inválido detiene el programa).
+
+```fortran
+call app%post('/api/hello', create_greeting, summary='Saluda a partir de un JSON.', &
+              request_example='{"name": "Ana"}', response_example='{"message": "Hola, Ana"}')
+call use_api_docs(app)   ! al final, antes de use_admin: GET /_tf/api con el permiso admin.api
+```
+
 Clientes de API (integraciones sin usuario humano), con OAuth2 client credentials:
 
 ```fortran

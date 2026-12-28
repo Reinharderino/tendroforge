@@ -47,6 +47,19 @@ p { color: var(--dim); }
 .who { font: 400 14px var(--mono); color: var(--hypha); overflow-wrap: anywhere; margin: -.4em 0 1em; }
 .note { font: 400 10px/1.7 var(--mono); color: var(--faint); margin-top: 1.6em; }
 
+/* Página de documento: /_tf/api. */
+body.doc-page { padding: 6vh 6vw; }
+.doc { max-width: 860px; margin: 0 auto; }
+.route { margin: 1.4em 0; padding: 22px 26px; border-radius: 18px; background: rgba(21, 17, 12, .78);
+  border: 1px solid rgba(201, 245, 154, .16); }
+.route h2 { margin: 0; font: 400 15px var(--mono); overflow-wrap: anywhere; }
+.route h2 code { font-size: 1em; color: var(--bone); }
+.verb { display: inline-block; min-width: 4.6em; color: var(--hypha); }
+.route h3 { margin: 1.2em 0 .4em; font: 400 10px var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--faint); }
+.access { margin: .4em 0 0; font: 400 11px var(--mono); color: var(--spore); }
+pre { margin: 0; padding: 1em 1.1em; border-radius: 12px; overflow-x: auto; background: var(--soil);
+  font: 400 13px/1.6 var(--mono); color: var(--bone); white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* Formularios. */
 form { margin: 1.2em 0; }
 label { display: block; margin: 1em 0 .35em; font: 400 10px var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--faint); }
