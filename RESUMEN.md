@@ -87,6 +87,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Fuente de verdad | La base: migraciones SQL, leídas a un `schema.snapshot` commiteado |
 | Generación | `.f90f` = Fortran con extensiones, transpilado al compilar; lo generado no se edita y se extiende con submódulos |
 | Protobuf | En la etapa 5: `forge build` escribe un `.proto` por tabla desde el snapshot, con números de campo estables guardados en él |
+| Lenguaje | Todo Fortran: framework, `forge` y pruebas. Solo C de frontera en shims mínimos; sin JS ni Python |
+| Documentación de la API | Generada por el framework (`/_tf/api`), sin OpenAPI ni herramientas externas |
 | Landing | Fuera del repo: vive en srv1; el README la enlaza |
 
 Propuesto y aún por validar: HTML desde el servidor con htmx para el frontend.

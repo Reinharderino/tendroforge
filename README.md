@@ -39,13 +39,17 @@ Abre <http://localhost:8080> o <http://localhost:8080/api/hello/Ana>.
 Sin Docker, en Ubuntu 24.04:
 
 ```sh
-sudo apt install gfortran libmicrohttpd-dev libpq-dev libargon2-dev libssl-dev libcurl4-openssl-dev postgresql-client pipx valgrind
-pipx install fpm==0.14.0
+sudo apt install gfortran libmicrohttpd-dev libpq-dev libargon2-dev libssl-dev libcurl4-openssl-dev valgrind curl
+# fpm se compila desde su fuente Fortran única (lo mismo hacen el Dockerfile y la CI)
+curl -fsSL -o /tmp/fpm.F90 https://github.com/fortran-lang/fpm/releases/download/v0.14.0/fpm-0.14.0.F90
+gfortran -O1 -fopenmp /tmp/fpm.F90 -o /tmp/fpm && sudo install /tmp/fpm /usr/local/bin/fpm
 cd examples/hola && fpm run
 ```
 
 `scripts/check.sh` ejecuta todo lo que corre la CI: pruebas unitarias bajo valgrind, las del transpilador,
-`forge transpile --check` y las de punta a punta contra el binario real. Necesita un PostgreSQL
+`forge transpile --check` y las de punta a punta contra el binario real (`tools/e2e`, también en Fortran:
+lanza el binario, le habla por HTTP y por sockets crudos, le manda señales y usa un proveedor OIDC falso
+hecho con el propio framework). Necesita un PostgreSQL
 desechable en `DATABASE_URL`; si falta, el script dice cómo levantarlo.
 
 gfortran 13 y 14 pierden memoria con constructores de arreglos (`[a, b]`) de tipos con componentes

@@ -24,4 +24,8 @@ cd examples/hola
 fpm test --flag "$FLAGS"
 rm -rf /tmp/tendroforge-check
 fpm install --flag "$FLAGS" --prefix /tmp/tendroforge-check
-../../scripts/e2e.py /tmp/tendroforge-check/bin/hola
+
+# De punta a punta, contra el binario real; el arnés también es Fortran.
+cd ../../tools/e2e
+fpm install --flag "$FLAGS" --prefix /tmp/tendroforge-check
+/tmp/tendroforge-check/bin/e2e /tmp/tendroforge-check/bin/hola /tmp/tendroforge-check/bin/fake_oidc

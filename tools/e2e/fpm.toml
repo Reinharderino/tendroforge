@@ -1,0 +1,15 @@
+name = "e2e"
+version = "0.1.0"
+description = "Pruebas de punta a punta de TendroForge contra el binario real, en Fortran"
+
+[build]
+auto-executables = true
+auto-tests = false
+
+[dependencies]
+tendroforge = { path = "../.." }
+
+[fortran]
+implicit-typing = false
+implicit-external = false
+source-form = "free"

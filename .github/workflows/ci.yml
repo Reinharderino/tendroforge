@@ -19,7 +19,11 @@ jobs:
       DATABASE_URL: postgresql://postgres:ci@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v5
-      - run: sudo apt-get update && sudo apt-get install -y gfortran libmicrohttpd-dev libpq-dev libargon2-dev libssl-dev libcurl4-openssl-dev postgresql-client valgrind
-      - run: pipx install fpm==0.14.0
+      - run: sudo apt-get update && sudo apt-get install -y gfortran libmicrohttpd-dev libpq-dev libargon2-dev libssl-dev libcurl4-openssl-dev valgrind
+      # fpm desde su fuente Fortran única, como en el Dockerfile: sin Python.
+      - run: |
+          curl -fsSL -o /tmp/fpm.F90 https://github.com/fortran-lang/fpm/releases/download/v0.14.0/fpm-0.14.0.F90
+          echo "a620bbb6dcb6f704badb63dd0d3b944fd437b3a8e2e4e3acd54ac23ea06bd81b  /tmp/fpm.F90" | sha256sum -c -
+          gfortran -O1 -fopenmp /tmp/fpm.F90 -o /tmp/fpm && sudo install /tmp/fpm /usr/local/bin/fpm
       - run: scripts/check.sh
       - run: docker build -t hola .

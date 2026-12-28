@@ -11,7 +11,8 @@
 | `src/auth/` | Usuarios, sesiones, permisos y OIDC. Fronteras en C: `tendroforge_crypto.c` (libargon2, OpenSSL) y `tendroforge_fetch.c` (libcurl) |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
-| `test/`, `scripts/` | Pruebas unitarias, de punta a punta y `check.sh` |
+| `test/`, `scripts/` | Pruebas unitarias y `check.sh` |
+| `tools/e2e/` | Pruebas de punta a punta en Fortran: arnés de procesos y sockets (shim POSIX mínimo) y un proveedor OIDC falso |
 | `tools/forge/` | CLI `forge`: `transpile` convierte `.f90f` en `.f90`. Paquete fpm aparte, sin dependencias |
 | `deploy/` | Kubernetes y ECS |
 
@@ -126,6 +127,10 @@ src/greetings/
   duplicadas, índices fuera de rango) abortan el proceso.
 - **Comprobación de arreglos en producción.** Se prefiere reiniciar a leer memoria ajena.
 - **Imagen Ubuntu 24.04.** Misma versión de compilador y librerías que la CI.
+- **Todo en Fortran.** El framework, sus herramientas (`forge`) y sus pruebas, incluidas las de punta a
+  punta, están en Fortran: sin JavaScript, Python ni otros lenguajes. La única excepción es C de
+  frontera, en shims chicos y sin lógica, donde Fortran no puede llamar directo a una librería del
+  sistema (funciones variádicas, arreglos de punteros, `fork`), y un `check.sh` mínimo que orquesta.
 - **Sin criptografía escrita a mano.** Argon2id lo calcula libargon2, y SHA-256 y la comparación en
   tiempo constante, OpenSSL. El framework solo arma las llamadas y codifica en base64url.
 - **OIDC propio en vez de liboauth2.** Authorization Code con PKCE son unas 400 líneas sobre libcurl y
