@@ -1,7 +1,7 @@
 !> Raíz de composición: el único lugar que conoce todos los módulos.
 program main
   use tendroforge, only: app_t, config_t, error_t, load_config, log_error, register_health, run_server, use_cors, &
-                         use_admin, use_api_clients, use_assets, use_database, use_oidc, use_sessions
+                         use_admin, use_admin_panel, use_api_clients, use_api_docs, use_assets, use_database, use_oidc, use_sessions
   use accounts_http, only: register_accounts
   use accounts_pages, only: register_account_pages
   use greetings_http, only: register_greetings
@@ -25,7 +25,9 @@ program main
     call register_greetings(app)
     call register_accounts(app)
     call register_account_pages(app)
-    ! Al final, con todas las rutas registradas: sincroniza permisos y el primer administrador.
+    ! Al final, con todas las rutas registradas: la documentación (/_tf/api), y luego permisos y primer admin.
+    call use_admin_panel(app, config)  ! /admin, solo con base de datos
+    call use_api_docs(app)
     call use_admin(app, config, error)
   end if
   if (.not. allocated(error)) then

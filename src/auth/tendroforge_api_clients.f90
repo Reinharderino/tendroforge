@@ -37,7 +37,9 @@ contains
     type(config_t), intent(in) :: config
     if (.not. allocated(config%database_url)) return
     if (len(config%database_url) == 0) return
-    call app%post('/oauth/token', issue_token)
+    call app%post('/oauth/token', issue_token, summary='OAuth2 client credentials: formulario grant_type='// &
+                  'client_credentials con las credenciales en HTTP Basic o en el cuerpo.', &
+                  response_example='{"access_token": "...", "token_type": "Bearer", "expires_in": 3600}')
   end subroutine use_api_clients
 
   ! ---- Gestión ----

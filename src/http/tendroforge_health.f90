@@ -27,8 +27,9 @@ contains
 
   subroutine register_health(app)
     type(app_t), intent(inout) :: app
-    call app%get(LIVE_PATH, show_live)
-    call app%get(READY_PATH, show_ready)
+    call app%get(LIVE_PATH, show_live, summary='El proceso responde.', response_example='{"status": "ok"}')
+    call app%get(READY_PATH, show_ready, summary='Listo para atender: pasan las comprobaciones registradas.', &
+                 response_example='{"status": "ok"}')
   end subroutine register_health
 
   !> Lo usan los módulos que traen una dependencia, como `use_database`.

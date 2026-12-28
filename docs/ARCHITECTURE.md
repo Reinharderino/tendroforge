@@ -8,6 +8,7 @@
 | `src/http/` | Petición, respuesta, URLs, rutas, middleware, CORS y sondas. No conoce sockets |
 | `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
 | `src/data/` | PostgreSQL y query builder. `tendroforge_pg.c` es la frontera con libpq |
+| `src/admin/` | Sincronización de permisos y rol admin (`use_admin`) y el panel `/admin` (`use_admin_panel`), en HTML sin JavaScript |
 | `src/auth/` | Usuarios, sesiones, permisos y OIDC. Fronteras en C: `tendroforge_crypto.c` (libargon2, OpenSSL) y `tendroforge_fetch.c` (libcurl) |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
@@ -180,6 +181,24 @@ snapshot + .f90f ──forge build──> .f90 + .proto     (commiteados; la CI 
   el contrato del generador y se versiona. Los `.mod` de gfortran 13 y 14 no son compatibles entre sí:
   el framework se distribuye como código e imagen, no como `.mod` precompilados.
 
+### Patrones del panel
+
+El panel `/admin` (`src/admin/`) se escribió a mano para ver qué se repite antes de inventar
+extensiones del `.f90f`. Se repite esto, en cada una de sus cinco secciones:
+
+- **Lista:** un `SELECT` con alias, una tabla cuyas celdas pasan por `html_escape` y, a veces, un filtro
+  GET por texto (`position(lower($1) in lower(col))`) y un límite. Candidato: declarar columnas y filtros
+  de una entidad y generar consulta y tabla.
+- **Ficha por id:** leer `{id}` de la ruta (`parse_id`: dígitos y positivo, si no 404), varias consultas
+  y 404 si la fila no existe.
+- **Acción de un botón:** `POST /recurso/{id}/verbo` con el CSRF oculto, una llamada al dominio, y un
+  cierre común: si falla, la misma página con el error y 422; si no, auditar y mostrarla con un aviso.
+  Candidato: `action` con nombre de auditoría y permiso, generando ruta, formulario y cierre.
+- **Selector desde un catálogo:** `<select>` obligatorio con las filas de otra tabla (roles, permisos)
+  y una primera opción vacía.
+- **Guardas de autoprotección:** no deshabilitarse, no quitarse el rol admin, no borrar el rol admin.
+  Son reglas de dominio y deben seguir siendo código propio (puntos de extensión), no declaraciones.
+
 ### Protobuf desde la base
 
 `forge build` escribe un `.proto` por entidad a partir del snapshot; no hace falta un plugin de
@@ -217,10 +236,10 @@ salen del mismo snapshot. Los clientes generan su código desde el `.proto` con 
    arrancar, query builder, `forge transpile` y lectura de JSON.
 3. **Hecha:** usuarios (Argon2id), sesiones en PostgreSQL, CSRF, permisos en las rutas, roles y login
    con OIDC.
-4. **En curso:** administración del sistema base. Hecho: catálogo de permisos, roles con vencimiento,
-   auditoría, clientes de API (OAuth2 client credentials) y proveedores OIDC en la base con secretos
-   cifrados. Falta el panel `/admin`, escrito a mano: sus patrones repetidos son los candidatos a
-   extensiones del `.f90f` del generador.
+4. **Hecha:** administración del sistema base: catálogo de permisos, roles con vencimiento, auditoría,
+   clientes de API (OAuth2 client credentials), proveedores OIDC en la base con secretos cifrados, la
+   documentación de la API en `/_tf/api`, generada desde el registro de rutas, y el panel `/admin`,
+   escrito a mano. Sus patrones repetidos están en [Patrones del panel](#patrones-del-panel).
 5. Generador: `new app`, `forge schema` y `forge build`, según [Generación desde la base](#generación-desde-la-base).
    De cada tabla salen el tipo Fortran, el CRUD declarado en su `.f90f` y un `.proto`, servido como
    Connect unario sobre HTTP/1.1 (binario y proto3-JSON). gRPC queda fuera porque exige HTTP/2, y

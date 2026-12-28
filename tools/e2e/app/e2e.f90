@@ -336,6 +336,8 @@ contains
                'font/woff2' .and. index(reply%body, 'wOF2') == 1)
     reply = request(server%port, 'GET', '/_tf/assets/..%2F..%2Ffpm.toml')
     call check('los assets no salen de su directorio', reply%status == 404)
+    reply = request(server%port, 'GET', '/_tf/api')
+    call check('la documentacion de la API exige permiso', reply%status == 401)
     reply = request(server%port, 'GET', '/entrar')
     call check('las paginas usan el tema propio, sin Google Fonts', contains_text(reply%body, '/_tf/assets/tf.css') &
                .and. .not. contains_text(reply%body, 'googleapis'))
@@ -640,6 +642,8 @@ contains
     call check('proveedor desconocido es 404', reply%status == 404)
 
     call test_login_pages(server, ana)
+    reply = request(server%port, 'GET', '/admin')
+    call check('con base de datos el panel existe y exige sesion', reply%status == 401)
     reply = request(server%port, 'POST', '/oauth/token', 'grant_type=client_credentials', &
                     FORM//NL//'Authorization: Basic dGZjX25hZGllOnNlY3JldG8=')
     call check('token de cliente inexistente: 401 invalid_client', reply%status == 401 .and. &

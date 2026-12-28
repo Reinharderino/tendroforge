@@ -1,12 +1,14 @@
 !> Aplicación: rutas y middleware. No conoce sockets, así que se prueba sin red.
 module tendroforge_app
+  use tendroforge_error, only: error_t
   use tendroforge_http, only: request_t, response_t
+  use tendroforge_json, only: json_parse, json_t
   use tendroforge_pairs, only: pair_list_t
   use tendroforge_text, only: string_t
   use tendroforge_url, only: parse_form, percent_decode
   implicit none
   private
-  public :: app_t, next_t, handler_i, middleware_i, AUTHENTICATED
+  public :: app_t, next_t, handler_i, middleware_i, route_info_t, AUTHENTICATED
 
   !> Como `permission=`: basta con haber iniciado sesión.
   character(len=*), parameter :: AUTHENTICATED = '*'
@@ -14,10 +16,16 @@ module tendroforge_app
   !> Respuesta a `OPTIONS *`: los métodos que el framework sabe enrutar.
   character(len=*), parameter :: ALL_METHODS = 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS'
 
-  type :: route_t
-    character(len=:), allocatable :: method
-    type(string_t), allocatable :: segments(:)
+  !> Lo que se sabe de una ruta para documentarla; ver routes_info.
+  type :: route_info_t
+    character(len=:), allocatable :: method, pattern
     character(len=:), allocatable :: permission  !< '' pública, AUTHENTICATED o el nombre de un permiso
+    character(len=:), allocatable :: summary, request_example, response_example  !< '' si no se declararon
+  end type route_info_t
+
+  type :: route_t
+    type(route_info_t) :: info
+    type(string_t), allocatable :: segments(:)
     procedure(handler_i), pointer, nopass :: handler => null()
   end type route_t
 
@@ -38,6 +46,7 @@ module tendroforge_app
     procedure :: use => app_use
     procedure :: handle
     procedure :: declared_permissions
+    procedure :: routes_info
     procedure, private :: add_route
     procedure, private :: dispatch
   end type app_t
@@ -68,44 +77,44 @@ module tendroforge_app
 
 contains
 
-  subroutine app_get(self, pattern, handler, permission)
+  subroutine app_get(self, pattern, handler, permission, summary, request_example, response_example)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: pattern
     procedure(handler_i) :: handler
-    character(len=*), intent(in), optional :: permission
-    call self%add_route('GET', pattern, handler, permission)
+    character(len=*), intent(in), optional :: permission, summary, request_example, response_example
+    call self%add_route('GET', pattern, handler, permission, summary, request_example, response_example)
   end subroutine app_get
 
-  subroutine app_post(self, pattern, handler, permission)
+  subroutine app_post(self, pattern, handler, permission, summary, request_example, response_example)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: pattern
     procedure(handler_i) :: handler
-    character(len=*), intent(in), optional :: permission
-    call self%add_route('POST', pattern, handler, permission)
+    character(len=*), intent(in), optional :: permission, summary, request_example, response_example
+    call self%add_route('POST', pattern, handler, permission, summary, request_example, response_example)
   end subroutine app_post
 
-  subroutine app_put(self, pattern, handler, permission)
+  subroutine app_put(self, pattern, handler, permission, summary, request_example, response_example)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: pattern
     procedure(handler_i) :: handler
-    character(len=*), intent(in), optional :: permission
-    call self%add_route('PUT', pattern, handler, permission)
+    character(len=*), intent(in), optional :: permission, summary, request_example, response_example
+    call self%add_route('PUT', pattern, handler, permission, summary, request_example, response_example)
   end subroutine app_put
 
-  subroutine app_patch(self, pattern, handler, permission)
+  subroutine app_patch(self, pattern, handler, permission, summary, request_example, response_example)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: pattern
     procedure(handler_i) :: handler
-    character(len=*), intent(in), optional :: permission
-    call self%add_route('PATCH', pattern, handler, permission)
+    character(len=*), intent(in), optional :: permission, summary, request_example, response_example
+    call self%add_route('PATCH', pattern, handler, permission, summary, request_example, response_example)
   end subroutine app_patch
 
-  subroutine app_delete(self, pattern, handler, permission)
+  subroutine app_delete(self, pattern, handler, permission, summary, request_example, response_example)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: pattern
     procedure(handler_i) :: handler
-    character(len=*), intent(in), optional :: permission
-    call self%add_route('DELETE', pattern, handler, permission)
+    character(len=*), intent(in), optional :: permission, summary, request_example, response_example
+    call self%add_route('DELETE', pattern, handler, permission, summary, request_example, response_example)
   end subroutine app_delete
 
   !> El primero registrado es el más externo.
@@ -119,29 +128,34 @@ contains
     self%middleware = [self%middleware, entry]
   end subroutine app_use
 
-  subroutine add_route(self, method, pattern, handler, permission)
+  !> summary y los ejemplos solo alimentan la documentación (/_tf/api). Un ejemplo es JSON y se valida aquí.
+  subroutine add_route(self, method, pattern, handler, permission, summary, request_example, response_example)
     class(app_t), intent(inout) :: self
     character(len=*), intent(in) :: method, pattern
     procedure(handler_i) :: handler
-    character(len=*), intent(in), optional :: permission
+    character(len=*), intent(in), optional :: permission, summary, request_example, response_example
     type(route_t), allocatable :: grown(:)
     type(route_t) :: route
     integer :: i
 
     ! Errores de programación: se detienen al arrancar, no en la primera petición.
     if (index(pattern, '/') /= 1) error stop 'tendroforge: la ruta debe empezar con "/"'
-    route%method = method
+    route%info%method = method
+    route%info%pattern = pattern
     route%segments = split_path(pattern)
     route%handler => handler
-    route%permission = ''
+    route%info%permission = ''
     if (present(permission)) then
       if (len(permission) == 0 .or. index(permission, ' ') > 0) error stop 'tendroforge: permiso de ruta inválido'
-      route%permission = permission
+      route%info%permission = permission
     end if
+    route%info%summary = optional_text(summary)
+    route%info%request_example = json_example(request_example)
+    route%info%response_example = json_example(response_example)
 
     if (.not. allocated(self%routes)) allocate (self%routes(0))
     do i = 1, size(self%routes)
-      if (self%routes(i)%method == method .and. same_shape(self%routes(i)%segments, route%segments)) then
+      if (self%routes(i)%info%method == method .and. same_shape(self%routes(i)%segments, route%segments)) then
         error stop 'tendroforge: dos rutas atienden el mismo metodo y camino'
       end if
     end do
@@ -162,12 +176,47 @@ contains
     names = ' '
     if (.not. allocated(self%routes)) return
     do i = 1, size(self%routes)
-      associate (permission => self%routes(i)%permission)
+      associate (permission => self%routes(i)%info%permission)
         if (len(permission) == 0 .or. permission == AUTHENTICATED) cycle
         if (index(names, ' '//permission//' ') == 0) names = names//permission//' '
       end associate
     end do
   end function declared_permissions
+
+  !> Las rutas en orden de registro, para documentarlas.
+  function routes_info(self) result(routes)
+    class(app_t), intent(in) :: self
+    type(route_info_t), allocatable :: routes(:)
+    integer :: i
+
+    allocate (routes(0))
+    if (.not. allocated(self%routes)) return
+    deallocate (routes)
+    allocate (routes(size(self%routes)))
+    do i = 1, size(self%routes)
+      routes(i) = self%routes(i)%info
+    end do
+  end function routes_info
+
+  pure function optional_text(text) result(value)
+    character(len=*), intent(in), optional :: text
+    character(len=:), allocatable :: value
+    value = ''
+    if (present(text)) value = text
+  end function optional_text
+
+  !> Un ejemplo que no es JSON es un error de programación: mejor detenerse que documentar algo falso.
+  function json_example(text) result(value)
+    character(len=*), intent(in), optional :: text
+    character(len=:), allocatable :: value
+    type(json_t) :: doc
+    type(error_t), allocatable :: error
+
+    value = optional_text(text)
+    if (len(value) == 0) return
+    call json_parse(value, doc, error)
+    if (allocated(error)) error stop 'tendroforge: el ejemplo de la ruta no es JSON válido'
+  end function json_example
 
   !> Atiende una petición completa. Siempre deja una respuesta válida.
   subroutine handle(self, request, response)
@@ -243,12 +292,12 @@ contains
     if (allocated(self%routes)) then
       do i = 1, size(self%routes)
         if (.not. matches(self%routes(i)%segments, segments)) cycle
-        if (index(allowed, self%routes(i)%method) == 0) then
+        if (index(allowed, self%routes(i)%info%method) == 0) then
           if (len(allowed) > 0) allowed = allowed//', '
-          allowed = allowed//self%routes(i)%method
-          if (self%routes(i)%method == 'GET') allowed = allowed//', HEAD'
+          allowed = allowed//self%routes(i)%info%method
+          if (self%routes(i)%info%method == 'GET') allowed = allowed//', HEAD'
         end if
-        if (self%routes(i)%method /= method) cycle
+        if (self%routes(i)%info%method /= method) cycle
         if (best > 0) then
           if (.not. is_more_specific(self%routes(i)%segments, self%routes(best)%segments)) cycle
         end if
@@ -260,7 +309,7 @@ contains
 
     if (best > 0) then
       request%params = bind_params(self%routes(best)%segments, segments)
-      if (.not. is_allowed(self%routes(best)%permission, request, response)) return
+      if (.not. is_allowed(self%routes(best)%info%permission, request, response)) return
       call self%routes(best)%handler(request, response)
     else if (len(allowed) > 0 .and. method == 'OPTIONS') then
       call reply_options(response, allowed)

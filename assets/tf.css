@@ -47,6 +47,58 @@ p { color: var(--dim); }
 .who { font: 400 14px var(--mono); color: var(--hypha); overflow-wrap: anywhere; margin: -.4em 0 1em; }
 .note { font: 400 10px/1.7 var(--mono); color: var(--faint); margin-top: 1.6em; }
 
+/* Página de documento: /_tf/api. */
+body.doc-page { padding: 6vh 6vw; }
+.doc { max-width: 860px; margin: 0 auto; }
+.route { margin: 1.4em 0; padding: 22px 26px; border-radius: 18px; background: rgba(21, 17, 12, .78);
+  border: 1px solid rgba(201, 245, 154, .16); }
+.route h2 { margin: 0; font: 400 15px var(--mono); overflow-wrap: anywhere; }
+.route h2 code { font-size: 1em; color: var(--bone); }
+.verb { display: inline-block; min-width: 4.6em; color: var(--hypha); }
+.route h3 { margin: 1.2em 0 .4em; font: 400 10px var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--faint); }
+.access { margin: .4em 0 0; font: 400 11px var(--mono); color: var(--spore); }
+pre { margin: 0; padding: 1em 1.1em; border-radius: 12px; overflow-x: auto; background: var(--soil);
+  font: 400 13px/1.6 var(--mono); color: var(--bone); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Panel de administración: /admin. */
+.admin .doc { max-width: 1100px; }
+.admin h1 { font-size: 38px; }
+.admin h2 { font-weight: 400; font-size: 22px; margin: 1.6em 0 .5em; }
+.admin-bar { max-width: 1100px; margin: 0 auto 1.5em; display: flex; flex-wrap: wrap; gap: .6em 2em; align-items: baseline; }
+.admin-bar nav { display: flex; flex-wrap: wrap; gap: .4em 1.4em; font: 400 12px var(--mono); }
+.admin-bar nav a { text-decoration: none; }
+table { width: 100%; border-collapse: collapse; font: 400 12px/1.5 var(--mono); }
+th { text-align: left; font-weight: 400; font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--faint); }
+th, td { padding: .55em .7em; border-bottom: 1px solid rgba(239, 230, 210, .1); vertical-align: top; overflow-wrap: break-word; }
+td code { font-size: 1em; }
+.row { display: flex; flex-wrap: wrap; gap: .5em; align-items: center; margin: .8em 0; }
+.row input, .row select { width: auto; flex: 1 1 14em; padding: .5em .9em; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14em, 1fr)); gap: 0 1.2em; align-items: end; }
+.grid label { margin-top: .8em; }
+.grid input, .grid select { margin-top: .35em; }
+form.inline { display: inline; margin: 0; }
+button.small, .row button, .grid button { width: auto; margin-top: 0; padding: .6em 1.2em; }
+.grid button { margin-top: 1.2em; grid-column: 1 / -1; justify-self: start; min-width: 14em; }
+label.check { display: flex; gap: .6em; align-items: center; }
+label.check input { width: auto; margin: 0; }
+.tag { display: inline-block; padding: .15em .7em; border-radius: 999px; font: 400 11px var(--mono);
+  color: var(--hypha); border: 1px solid rgba(201, 245, 154, .35); }
+.tag.off { color: var(--rot); border-color: rgba(200, 85, 61, .5); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(15em, 1fr)); gap: 1em; }
+.tile { display: block; padding: 22px 24px; border-radius: 18px; text-decoration: none; background: rgba(21, 17, 12, .78);
+  border: 1px solid rgba(201, 245, 154, .16); }
+.tile:hover { border-color: var(--hypha); }
+.tile strong { display: block; font-weight: 400; font-size: 22px; color: var(--bone); }
+.tile span { font: 400 11px var(--mono); color: var(--dim); }
+.secret { border-color: var(--spore); }
+.admin .route h2 { margin: 0; }
+.chip { display: inline-flex; align-items: center; gap: .3em; padding: .15em .25em .15em .75em; border-radius: 999px;
+  font: 400 11px var(--mono); color: var(--hypha); border: 1px solid rgba(201, 245, 154, .35); }
+button.x { width: auto; margin: 0; padding: 0 .45em; border-radius: 999px; background: none; box-shadow: none;
+  font: 400 13px var(--mono); color: var(--faint); }
+button.x:hover { color: var(--rot); background: none; }
+.filters button { align-self: end; }
+
 /* Formularios. */
 form { margin: 1.2em 0; }
 label { display: block; margin: 1em 0 .35em; font: 400 10px var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--faint); }

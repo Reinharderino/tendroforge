@@ -14,10 +14,14 @@ contains
     type(app_t), intent(inout) :: app
     character(len=8) :: allow_signup
     call get_environment_variable('ALLOW_SIGNUP', allow_signup)
-    if (allow_signup == 'true') call app%post('/api/users', sign_up)
-    call app%post('/api/session', sign_in)
-    call app%delete('/api/session', sign_out, permission=AUTHENTICATED)
-    call app%get('/api/me', show_me, permission=AUTHENTICATED)
+    if (allow_signup == 'true') call app%post('/api/users', sign_up, summary='Crea una cuenta.', &
+      request_example='{"email": "ana@example.com", "password": "una clave larga"}', response_example='{"id": 1}')
+    call app%post('/api/session', sign_in, summary='Abre sesión: deja la cookie de sesión y responde 204.', &
+                  request_example='{"email": "ana@example.com", "password": "una clave larga"}')
+    call app%delete('/api/session', sign_out, permission=AUTHENTICATED, &
+                    summary='Cierra la sesión. Exige X-CSRF-Token.')
+    call app%get('/api/me', show_me, permission=AUTHENTICATED, summary='La cuenta de la sesión y su token CSRF.', &
+                 response_example='{"id": 1, "csrf": "..."}')
   end subroutine register_accounts
 
   !> {"email": "...", "password": "..."}
