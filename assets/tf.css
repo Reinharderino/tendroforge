@@ -1,0 +1,67 @@
+/* Tema de TendroForge: micelio bioluminiscente sobre tierra oscura. Lo usan las páginas que sirve el
+   framework (cuenta, administración, documentación de la API). Fuentes servidas por el propio binario:
+   Fraunces y Martian Mono, ambas con licencia SIL OFL 1.1 (ver OFL-*.txt). */
+
+@font-face { font-family: "Fraunces"; font-style: normal; font-weight: 300 800; font-display: swap;
+  src: url("/_tf/assets/fraunces.woff2") format("woff2"); }
+@font-face { font-family: "Fraunces"; font-style: italic; font-weight: 300 700; font-display: swap;
+  src: url("/_tf/assets/fraunces-italic.woff2") format("woff2"); }
+@font-face { font-family: "Martian Mono"; font-style: normal; font-weight: 300 600; font-display: swap;
+  src: url("/_tf/assets/martian-mono.woff2") format("woff2"); }
+
+:root {
+  --soil: #0c0a07; --soil-2: #15110c; --loam: #241c13;
+  --bone: #efe6d2; --dim: #b5a98f; --faint: #7d715d;
+  --hypha: #c9f59a; --spore: #f2b45a; --rot: #c8553d;
+  --serif: "Fraunces", Georgia, serif;
+  --mono: "Martian Mono", ui-monospace, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html { background: var(--soil); }
+body {
+  margin: 0; min-height: 100vh; color: var(--bone);
+  font: 300 16px/1.6 var(--serif); font-variation-settings: "SOFT" 100, "WONK" 1;
+  background:
+    radial-gradient(700px 500px at 85% 10%, rgba(242, 180, 90, .10), transparent 60%),
+    radial-gradient(800px 600px at 0% 100%, rgba(201, 245, 154, .08), transparent 60%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 600'%3E%3Cg fill='none' stroke='%23c9f59a' stroke-width='1' opacity='.22'%3E%3Cpath d='M-20 420C90 380 140 300 230 310S380 410 470 360 590 250 640 270'/%3E%3Cpath d='M60 640C80 520 160 470 200 400S230 250 300 190 420 120 470 -20'/%3E%3Cpath d='M230 310C260 250 330 240 360 180M200 400C140 430 90 500 20 520M470 360C500 420 560 450 620 520'/%3E%3C/g%3E%3Cg fill='%23f2b45a'%3E%3Ccircle cx='230' cy='310' r='3'/%3E%3Ccircle cx='470' cy='360' r='3'/%3E%3Ccircle cx='200' cy='400' r='2.5'/%3E%3C/g%3E%3C/svg%3E") center / cover no-repeat fixed,
+    var(--soil);
+}
+a { color: var(--hypha); text-underline-offset: 4px; }
+a:hover { color: var(--bone); }
+:focus-visible { outline: 2px solid var(--spore); outline-offset: 3px; }
+code { font: 400 .85em var(--mono); color: var(--hypha); }
+
+/* Tarjeta centrada: páginas de cuenta. */
+body.card-page { display: grid; place-items: center; padding: 6vh 6vw; }
+.card {
+  width: 100%; max-width: 440px; padding: 38px 36px 30px; border-radius: 24px;
+  background: rgba(21, 17, 12, .78); border: 1px solid rgba(201, 245, 154, .16); backdrop-filter: blur(8px);
+  box-shadow: 0 40px 100px -40px rgba(201, 245, 154, .25), inset 0 1px 0 rgba(239, 230, 210, .05);
+}
+.kicker { font: 400 10px var(--mono); letter-spacing: .26em; text-transform: uppercase; color: var(--spore); margin: 0; }
+.kicker a { color: var(--spore); text-decoration: none; }
+h1 { font-weight: 300; font-size: 46px; line-height: 1; letter-spacing: -.02em; margin: .35em 0 .5em; }
+h1 em { font-style: italic; font-weight: 500; color: var(--hypha); text-shadow: 0 0 30px rgba(201, 245, 154, .3); }
+p { color: var(--dim); }
+.who { font: 400 14px var(--mono); color: var(--hypha); overflow-wrap: anywhere; margin: -.4em 0 1em; }
+.note { font: 400 10px/1.7 var(--mono); color: var(--faint); margin-top: 1.6em; }
+
+/* Formularios. */
+form { margin: 1.2em 0; }
+label { display: block; margin: 1em 0 .35em; font: 400 10px var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--faint); }
+input, select, textarea {
+  width: 100%; font: 400 15px var(--mono); color: var(--bone); padding: .8em 1.1em; border-radius: 14px;
+  border: 1px solid rgba(239, 230, 210, .18); background: var(--soil);
+}
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--hypha); box-shadow: 0 0 0 4px rgba(201, 245, 154, .12); }
+button {
+  margin-top: 1.5em; width: 100%; font: 600 12px var(--mono); letter-spacing: .16em; text-transform: uppercase;
+  border: 0; border-radius: 999px; padding: 1em; cursor: pointer; color: var(--soil); background: var(--hypha);
+  box-shadow: 0 0 30px rgba(201, 245, 154, .25);
+}
+button:hover { background: var(--bone); }
+button.plain { background: none; color: var(--dim); border: 1px solid rgba(239, 230, 210, .2); box-shadow: none; }
+button.plain:hover { color: var(--bone); border-color: var(--bone); }
+.msg { padding: .8em 1.1em; border-radius: 14px; color: var(--bone); background: rgba(200, 85, 61, .14); border: 1px solid rgba(200, 85, 61, .5); }
+.ok { background: rgba(201, 245, 154, .1); border-color: rgba(201, 245, 154, .45); }

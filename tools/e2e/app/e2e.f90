@@ -328,6 +328,18 @@ contains
     reply = request(server%port, 'GET', '/')
     call check('sobrevive a basura', reply%status == 200)
 
+    reply = request(server%port, 'GET', '/_tf/assets/tf.css')
+    call check('sirve el tema', reply%status == 200 .and. header_of(reply, 'Content-Type') == 'text/css; charset=utf-8' &
+               .and. contains_text(reply%body, '@font-face'))
+    reply = request(server%port, 'GET', '/_tf/assets/fraunces.woff2')
+    call check('sirve las fuentes del binario', reply%status == 200 .and. header_of(reply, 'Content-Type') == &
+               'font/woff2' .and. index(reply%body, 'wOF2') == 1)
+    reply = request(server%port, 'GET', '/_tf/assets/..%2F..%2Ffpm.toml')
+    call check('los assets no salen de su directorio', reply%status == 404)
+    reply = request(server%port, 'GET', '/entrar')
+    call check('las paginas usan el tema propio, sin Google Fonts', contains_text(reply%body, '/_tf/assets/tf.css') &
+               .and. .not. contains_text(reply%body, 'googleapis'))
+
     call server%stop(code)
     call check('SIGTERM termina con 0', code == 0, server%output)
     call check('todos los logs son JSON', json_lines(server%output, 'message') > 10)

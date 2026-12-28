@@ -14,6 +14,7 @@
 | `test/`, `scripts/` | Pruebas unitarias y `check.sh` |
 | `tools/e2e/` | Pruebas de punta a punta en Fortran: arnés de procesos y sockets (shim POSIX mínimo) y un proveedor OIDC falso |
 | `tools/forge/` | CLI `forge`: `transpile` convierte `.f90f` en `.f90`. Paquete fpm aparte, sin dependencias |
+| `assets/` | Fuentes (Fraunces y Martian Mono, licencia OFL) y `tf.css`, el tema de las páginas del framework |
 | `deploy/` | Kubernetes y ECS |
 
 Dependencias: `server -> http -> core` y `data -> http -> core`, nunca al revés; `data` solo toca `http`
@@ -200,7 +201,8 @@ salen del mismo snapshot. Los clientes generan su código desde el `.proto` con 
 - Los logs de varios procesos comparten stdout. Una línea de más de 4 KiB podría mezclarse con otra.
 - JSON: se lee a un árbol completo (no en streaming); el tamaño lo acota `MAX_BODY_BYTES`. Para
   escribir, `json_string` y concatenación.
-- Sin archivos estáticos, compresión ni subida de archivos.
+- Archivos estáticos: solo los del framework (`/_tf/assets`), un nivel de directorio y extensiones de una
+  lista; se cargan en memoria al arrancar. Sin compresión ni subida de archivos.
 - La política CORS es una por proceso: el middleware no recibe contexto. Basta mientras cada proceso
   sirva una sola app.
 - `POST /` del ejemplo no tiene protección CSRF; llega con auth y sesiones.

@@ -47,6 +47,7 @@ module tendroforge_http
     procedure :: text
     procedure :: html
     procedure :: json
+    procedure :: bytes
     procedure :: problem
     procedure :: add_header => response_add_header
     procedure :: set_cookie
@@ -199,6 +200,14 @@ contains
     integer, intent(in), optional :: status
     call self%write_body('application/json', body, status)
   end subroutine json
+
+  !> Cualquier contenido con su tipo, también binario (una fuente, una imagen).
+  subroutine bytes(self, content_type, body, status)
+    class(response_t), intent(inout) :: self
+    character(len=*), intent(in) :: content_type, body
+    integer, intent(in), optional :: status
+    call self%write_body(content_type, body, status)
+  end subroutine bytes
 
   !> Error en formato estándar application/problem+json (RFC 9457).
   subroutine problem(self, status, detail)

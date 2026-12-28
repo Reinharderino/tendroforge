@@ -29,6 +29,8 @@ COPY --from=build /out/bin/app /usr/local/bin/app
 # MIGRATIONS_DIR vale "migrations" por defecto, relativo a este directorio.
 WORKDIR /app
 COPY --from=build /out/migrations /app/migrations
+# Fuentes y tema del framework, servidos en /_tf/assets (ASSETS_DIR vale "assets" por defecto).
+COPY --from=build /src/assets /app/assets
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/app"]

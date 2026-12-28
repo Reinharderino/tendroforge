@@ -36,6 +36,7 @@ module tendroforge_config
     logical :: oidc_signup = .false.
     character(len=:), allocatable :: admin_email  !< recibe el rol admin al arrancar; vacío: nadie
     character(len=:), allocatable :: app_secret_key  !< 32 bytes ya decodificados; vacío: sin clave maestra
+    character(len=:), allocatable :: assets_dir      !< archivos estáticos del framework (fuentes, tema)
   end type config_t
 
   integer, parameter :: MAX_WORKERS = 256
@@ -94,6 +95,7 @@ contains
       return
     end if
     config%admin_email = read_text('ADMIN_EMAIL', '')
+    config%assets_dir = read_text('ASSETS_DIR', 'assets')
     call read_secret_key(config, error)
     if (allocated(error)) return
     call read_oidc(config, error)

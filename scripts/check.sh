@@ -11,6 +11,9 @@ if [ -z "${DATABASE_URL:-}" ]; then
   exit 1
 fi
 
+# Las fuentes y el tema que sirve el framework; los procesos que lancen las pruebas lo heredan.
+export ASSETS_DIR="$PWD/assets"
+
 FLAGS="-g -Wall -Wextra -Werror -fcheck=all"
 # Bajo valgrind: gfortran tiene fugas conocidas con constructores de arreglos (ver docs/ARCHITECTURE.md),
 # y un compilador nuevo podría traer otras. Mejor que lo detecte la CI y no producción.

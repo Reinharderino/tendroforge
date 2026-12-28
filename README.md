@@ -83,6 +83,7 @@ valgrind en `check.sh` lo detecta.
 | `OIDC_<NOMBRE>_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | | Por proveedor. El secreto, desde un Secret |
 | `OIDC_SIGNUP` | `false` | `true` crea cuentas nuevas al entrar con OIDC; si no, solo entran cuentas existentes |
 | `APP_SECRET_KEY` | vacío | 32 bytes en base64 (`openssl rand -base64 32`), desde un Secret. Cifra los secretos guardados en la base |
+| `ASSETS_DIR` | `assets` | Fuentes y tema del framework, servidos en `/_tf/assets`; en la imagen, `/app/assets` |
 | `ADMIN_EMAIL` | vacío | Al arrancar, esa cuenta recibe el rol `admin` (queda auditado) |
 | `FORWARDED_IP_HEADER` | vacío | Detrás de un proxy, la cabecera con la IP real (`X-Real-IP`). El proxy debe sobrescribirla siempre |
 
