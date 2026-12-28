@@ -141,6 +141,50 @@ src/greetings/
 - **Generados commiteados.** Los `.f90` que salen de un `.f90f` van al repo, para que fpm, el editor y
   Docker no dependan de la CLI. La CI falla si alguno quedó desfasado.
 
+## Generación desde la base
+
+El objetivo es que el código humano sea poco: el boilerplate de cada entidad (tipos, CRUD, JSON,
+protobuf) sale de la base y de declaraciones cortas, y se traduce a Fortran **al compilar**. No hay
+intérprete en runtime, por la misma razón que con las lambdas.
+
+```
+migraciones SQL ──forge schema──> schema.snapshot   (commiteado)
+snapshot + .f90f ──forge build──> .f90 + .proto     (commiteados; la CI comprueba que estén al día)
+```
+
+- **La base es la fuente de verdad.** Tablas, columnas, tipos, nulos y claves salen de las migraciones.
+  Nadie escribe a mano un `.proto` ni un tipo de entidad. Las migraciones siguen siendo SQL escrito a
+  mano: generarlas desde otra declaración obligaría a comparar esquemas.
+- **El snapshot desacopla el build de la base.** `forge schema` aplica las migraciones a una base vacía,
+  lee el catálogo y escribe `schema.snapshot`. `forge build` solo lee el snapshot, así que compilar no
+  necesita PostgreSQL. La CI regenera el snapshot y falla si difiere del commiteado.
+- **El `.f90f` declara comportamiento, no forma:** qué endpoints expone una entidad, con qué permiso,
+  qué filtros, paginación y validaciones. Es Fortran válido con extensiones, no un lenguaje nuevo:
+  el verificador de tipos sigue siendo gfortran y cualquier parte puede escribirse en Fortran normal.
+  Las extensiones se agregan cuando un patrón se repite en código real (primero, el CRUD de la etapa 4).
+- **Lo generado no se edita.** El módulo generado declara las interfaces de los puntos de extensión
+  (`validate`, `before_create`...) y el código propio los implementa en un submódulo aparte. Así
+  regenerar nunca pisa trabajo humano.
+- **Errores en la línea original.** El `.f90` generado lleva directivas `#line` hacia el `.f90f` y se
+  compila con `-cpp`, para que gfortran reporte errores en el archivo que se escribió.
+- **API sellada.** Lo generado solo usa `use tendroforge`, nunca módulos internos. Esa API pública es
+  el contrato del generador y se versiona. Los `.mod` de gfortran 13 y 14 no son compatibles entre sí:
+  el framework se distribuye como código e imagen, no como `.mod` precompilados.
+
+### Protobuf desde la base
+
+`forge build` escribe un `.proto` por entidad a partir del snapshot; no hace falta un plugin de
+`protoc`, porque el `.proto` es solo texto. Los tipos Fortran, su codificación binaria y proto3-JSON
+salen del mismo snapshot. Los clientes generan su código desde el `.proto` con sus herramientas.
+
+- **Números de campo estables.** El snapshot guarda el número asignado a cada columna, por nombre. Una
+  columna nueva toma el siguiente número; una borrada queda como `reserved` y su número no se reutiliza.
+  No se usa `attnum` de PostgreSQL: un dump y restore lo renumera. Renombrar una columna es borrar y
+  agregar, salvo que se declare como renombre.
+- **Tipos:** `numeric` va como `string` (proto no tiene decimal), `timestamptz` como
+  `google.protobuf.Timestamp`, `uuid` como `string` y las columnas que admiten nulo como `optional`.
+- **Compatibilidad:** `buf breaking` en la CI detecta cambios que rompen el wire format antes de integrar.
+
 ## Límites conocidos
 
 - Un handler lento ocupa a su worker: con N workers, N peticiones lentas a la vez bloquean el resto,
@@ -164,12 +208,8 @@ src/greetings/
 3. **Hecha:** usuarios (Argon2id), sesiones en PostgreSQL, CSRF, permisos en las rutas, roles y login
    con OIDC.
 4. Un CRUD completo a mano, como referencia para el generador.
-5. Generador: `new app` y `scaffold <tabla>` a partir del catálogo de PostgreSQL. Incluye contratos
-   protobuf: de cada entidad sale un `.proto`, y de él los tipos Fortran con codificación binaria y
-   proto3-JSON, servidos como Connect unario sobre HTTP/1.1. gRPC queda fuera porque exige HTTP/2, y
-   libmicrohttpd no lo tiene.
-   - Requisito: al cambiar una entidad de dominio, un comando regenera su `.proto` y el código
-     derivado, y la CI falla si alguno quedó desfasado. Es trabajo de build, no un middleware: cambiar
-     el contrato en caliente rompería a los clientes sin aviso.
-   - Compatibilidad: los cambios que rompen el wire format (renumerar o reutilizar campos) se detectan
-     antes de integrar, por ejemplo con `buf breaking`.
+5. Generador: `new app`, `forge schema` y `forge build`, según [Generación desde la base](#generación-desde-la-base).
+   De cada tabla salen el tipo Fortran, el CRUD declarado en su `.f90f` y un `.proto`, servido como
+   Connect unario sobre HTTP/1.1 (binario y proto3-JSON). gRPC queda fuera porque exige HTTP/2, y
+   libmicrohttpd no lo tiene. Es trabajo de build, no un middleware: cambiar el contrato en caliente
+   rompería a los clientes sin aviso.

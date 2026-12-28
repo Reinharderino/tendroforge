@@ -84,15 +84,15 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Parámetros SQL | Builder `sql_params_t`, no arreglos `[...]`: gfortran pierde memoria con ellos |
 | Consultas | Query builder con operadores; lambdas `p => ...` en `.f90f` traducidas al compilar, no interpretadas en runtime, para no volver a meter texto |
 | CLI `forge` | En Fortran, en `tools/forge`; los `.f90` generados se commitean y la CI comprueba que estén al día |
-| Protobuf | En la etapa 5, como contrato por entidad que se regenera al cambiarla |
+| Fuente de verdad | La base: migraciones SQL, leídas a un `schema.snapshot` commiteado |
+| Generación | `.f90f` = Fortran con extensiones, transpilado al compilar; lo generado no se edita y se extiende con submódulos |
+| Protobuf | En la etapa 5: `forge build` escribe un `.proto` por tabla desde el snapshot, con números de campo estables guardados en él |
 | Landing | Fuera del repo: vive en srv1; el README la enlaza |
 
 Propuesto y aún por validar: HTML desde el servidor con htmx para el frontend.
 
 ## Pendiente de decidir
 
-- Protobuf (etapa 5): el `.proto` de cada entidad se regenera cuando esta cambia, con un chequeo en la
-  CI. Falta elegir la herramienta de generación (plugin de `protoc` u otra).
 - Licencia del proyecto.
 
 ## Límite principal
