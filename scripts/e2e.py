@@ -439,6 +439,13 @@ def test_auth():
     check("proveedor desconocido es 404", server.request("GET", "/auth/oidc/otro/login")[0].status == 404)
 
     test_login_pages(server, ana)
+    r, body = server.request("POST", "/oauth/token", "grant_type=client_credentials",
+                             {**FORM, "Authorization": "Basic dGZjX25hZGllOnNlY3JldG8="})
+    check("token de cliente inexistente: 401 invalid_client", r.status == 401
+          and json.loads(body).get("error") == "invalid_client" and r.getheader("Cache-Control") == "no-store", body)
+    r, _ = server.request("GET", "/api/me", headers={"Authorization": "Bearer inventado"})
+    check("Bearer invalido: 401 con WWW-Authenticate", r.status == 401
+          and "invalid_token" in (r.getheader("WWW-Authenticate") or ""))
     server.stop()
 
     proxied = Server(DATABASE_URL=isolated_database("tf_e2e_proxy"), FORWARDED_IP_HEADER="X-Real-IP")

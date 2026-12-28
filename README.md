@@ -151,6 +151,24 @@ al llegar la fecha, el permiso desaparece solo. `use_admin(app, config, error)`,
 registra en `tf_permissions` los permisos que declaran las rutas, mantiene el rol `admin` con todos los
 `admin.*` y se lo asigna a `ADMIN_EMAIL`.
 
+Clientes de API (integraciones sin usuario humano), con OAuth2 client credentials:
+
+```fortran
+call use_api_clients(app, config)                    ! registra POST /oauth/token
+call create_api_client('erp-nocturno', client_id, secret, id, error)   ! el secreto se ve solo aquí
+call assign_client_role(id, 'lector-inventario', error, expires_at='2027-06-30T00:00:00Z')
+```
+
+```sh
+curl -u "$CLIENT_ID:$SECRET" -d grant_type=client_credentials https://app.example.com/oauth/token
+curl -H "Authorization: Bearer $TOKEN" https://app.example.com/inventario
+```
+
+El token dura una hora y se guarda hasheado. Los permisos vienen de los roles del cliente, y las rutas
+con `permission=` los comprueban igual que con los usuarios. Las peticiones con Bearer no pasan por
+CSRF ni por el chequeo de `Origin`, porque no viajan con cookies. `rotate_client_secret` y
+`disable_api_client` revocan sus tokens al instante.
+
 Auditoría: `audit(request, 'pedidos.anulado', 'pedido', to_text(id), '{"motivo":"..."}')` agrega una fila
 a `tf_audit_log` con el actor, la IP y el request id. El framework ya audita logins correctos, fallidos y
 bloqueados, logouts, cambios de contraseña y logins OIDC.

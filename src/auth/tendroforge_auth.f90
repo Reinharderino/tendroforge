@@ -34,7 +34,7 @@ module tendroforge_auth
   private
   public :: use_sessions, create_user, login, logout, revoke_sessions, current_user_id, csrf_token, &
             has_permission, define_role, grant_permission, assign_role, remove_role, start_session, change_password, &
-            SESSION_COOKIE, &
+            is_throttled, record_failure, clear_failures, matches_decoy, SESSION_COOKIE, &
             MIN_PASSWORD_LENGTH
 
   character(len=*), parameter :: SESSION_COOKIE = '__Host-tf_session'
@@ -93,11 +93,13 @@ contains
     if (allocated(request%csrf_token)) token = request%csrf_token
   end function csrf_token
 
+  !> Vale para usuarios con sesión y para clientes de API con token Bearer.
   logical function has_permission(request, permission)
     type(request_t), intent(in) :: request
     character(len=*), intent(in) :: permission
     has_permission = .false.
-    if (request%user_id <= 0 .or. .not. allocated(request%permissions) .or. len(permission) == 0) return
+    if (request%user_id <= 0 .and. request%client_id <= 0) return
+    if (.not. allocated(request%permissions) .or. len(permission) == 0) return
     has_permission = index(request%permissions, ' '//permission//' ') > 0
   end function has_permission
 
@@ -445,6 +447,14 @@ contains
     if (.not. is_throttled) is_throttled = result%as_int(1, 'n') > 0
   end function is_throttled
 
+  !> Verifica contra el hash señuelo: mismo trabajo que una verificación real, siempre falso. Para que el
+  !> tiempo de respuesta no revele si una cuenta o un cliente existe.
+  logical function matches_decoy(secret)
+    character(len=*), intent(in) :: secret
+    matches_decoy = verify_password(secret, decoy_hash)
+    matches_decoy = .false.
+  end function matches_decoy
+
   !> Cuenta fallos en una ventana; al llegar al límite, bloquea la clave por LOCK_S segundos.
   subroutine record_failure(key, limit)
     character(len=*), intent(in) :: key
@@ -484,6 +494,19 @@ contains
     class(next_t), intent(in) :: next
     character(len=:), allocatable :: token
     logical :: unsafe
+
+    ! Un token Bearer (cliente de API) reemplaza a la cookie. No viaja solo con el navegador, así que
+    ! no hay CSRF que prevenir: ni token CSRF ni chequeo de Origin.
+    if (index(request%header('authorization'), 'Bearer ') == 1) then
+      call load_api_token(request, request%header('authorization'))
+      if (request%client_id <= 0) then
+        call response%add_header('WWW-Authenticate', 'Bearer error="invalid_token"')
+        call response%problem(401, 'El token no es válido o venció')
+        return
+      end if
+      call next%run(request, response)
+      return
+    end if
 
     token = request%cookie(SESSION_COOKIE)
     if (len(token) > 0) call load_session(request, token)
@@ -538,6 +561,32 @@ contains
       call db_execute('UPDATE tf_sessions SET last_seen_at = now() WHERE token_hash = $1', touch, error)
     end if
   end subroutine load_session
+
+  subroutine load_api_token(request, header)
+    type(request_t), intent(inout) :: request
+    character(len=*), intent(in) :: header
+    type(sql_params_t) :: params
+    type(result_t) :: found
+    type(error_t), allocatable :: error
+    character(len=:), allocatable :: token
+
+    token = trim(adjustl(header(8:)))
+    if (len(token) == 0) return
+    call params%add(sha256_hex(token))
+    call db_query( &
+      'SELECT t.client_id, coalesce((SELECT string_agg(DISTINCT rp.permission, '' '') FROM tf_api_client_roles cr '// &
+      'JOIN tf_role_permissions rp ON rp.role_id = cr.role_id WHERE cr.client_id = t.client_id '// &
+      'AND (cr.expires_at IS NULL OR cr.expires_at > now())), '''') AS permissions '// &
+      'FROM tf_api_tokens t JOIN tf_api_clients c ON c.id = t.client_id '// &
+      'WHERE t.token_hash = $1 AND t.expires_at > now() AND NOT c.disabled', params, found, error)
+    if (allocated(error)) then
+      call log_error('could not load API token: '//error%code)
+      return
+    end if
+    if (found%rows() /= 1) return
+    request%client_id = found%as_int64(1, 'client_id')
+    request%permissions = ' '//found%as_text(1, 'permissions')//' '
+  end subroutine load_api_token
 
   function submitted_csrf(request) result(token)
     type(request_t), intent(in) :: request

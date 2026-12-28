@@ -7,7 +7,7 @@ module tendroforge_crypto
   implicit none
   private
   public :: hash_password, verify_password, needs_rehash, sha256_hex, sha256_bytes, random_token, random_bytes, &
-            secure_equals, base64url_encode, base64url_decode, pkce_challenge
+            secure_equals, base64url_encode, base64url_decode, base64_decode, pkce_challenge
 
   !> Parámetros de OWASP para Argon2id: 19 MiB, 2 pasadas, 1 carril (~50 ms por login). Con N workers
   !> hasheando a la vez se usan hasta N x 19 MiB. Si se cambian, needs_rehash avisa en el siguiente login.
@@ -170,6 +170,23 @@ contains
     end subroutine put
 
   end function base64url_encode
+
+  !> base64 estándar (RFC 4648, sección 4), como el de HTTP Basic.
+  subroutine base64_decode(text, data, error)
+    character(len=*), intent(in) :: text
+    character(len=:), allocatable, intent(out) :: data
+    type(error_t), allocatable, intent(out) :: error
+    character(len=len(text)) :: translated
+    integer :: i
+
+    translated = text
+    do i = 1, len(text)
+      if (text(i:i) == '+') translated(i:i) = '-'
+      if (text(i:i) == '/') translated(i:i) = '_'
+      if (text(i:i) == '-' .or. text(i:i) == '_') translated(i:i) = '!'  ! no pertenecen al estándar
+    end do
+    call base64url_decode(translated, data, error)
+  end subroutine base64_decode
 
   !> Acepta el relleno `=` final (algunos emisores lo ponen); rechaza el alfabeto estándar.
   subroutine base64url_decode(text, data, error)

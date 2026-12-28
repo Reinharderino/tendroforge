@@ -322,7 +322,7 @@ contains
 
     is_allowed = len(permission) == 0
     if (is_allowed) return
-    if (request%user_id <= 0) then
+    if (request%user_id <= 0 .and. request%client_id <= 0) then
       call response%problem(401, 'Hace falta iniciar sesión')
       return
     end if
