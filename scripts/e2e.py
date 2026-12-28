@@ -481,8 +481,12 @@ def test_login_pages(server, ana):
     csrf = csrf_in(body)
     check("el panel muestra la cuenta y trae el token CSRF", r.status == 200 and b"ana@example.com" in body
           and len(csrf) == 43, body[:300])
+    check("el panel no muestra el formulario de clave", b'name="nueva"' not in body and b'href="/panel/clave"' in body)
     r, _ = server.request("GET", "/entrar", headers={"Cookie": cookie})
     check("con sesion, /entrar va al panel", r.status == 303 and r.getheader("Location") == "/panel")
+    r, body = server.request("GET", "/panel/clave", headers={"Cookie": cookie})
+    check("el formulario de clave tiene su pagina", r.status == 200 and b'name="nueva"' in body and csrf_in(body) == csrf)
+    check("y sin sesion pide entrar", server.request("GET", "/panel/clave")[0].status == 303)
 
     new = "otra contraseña también larga"
     change = {"actual": password, "nueva": new, "repetida": new}

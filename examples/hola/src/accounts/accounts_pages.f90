@@ -36,6 +36,7 @@ contains
     call app%get('/entrar', show_login)
     call app%post('/entrar', submit_login)
     call app%get('/panel', show_panel)
+    call app%get('/panel/clave', show_password)
     call app%post('/panel/clave', submit_password)
     call app%post('/salir', submit_logout)
   end subroutine register_account_pages
@@ -120,10 +121,9 @@ contains
     end if
   end subroutine show_panel
 
-  function panel(request, notice, kind) result(html)
+  function email_of(request) result(email)
     type(request_t), intent(in) :: request
-    character(len=*), intent(in) :: notice, kind
-    character(len=:), allocatable :: html, email, csrf
+    character(len=:), allocatable :: email
     type(sql_params_t) :: params
     type(result_t) :: account
     type(error_t), allocatable :: error
@@ -134,11 +134,43 @@ contains
     if (.not. allocated(error)) then
       if (account%rows() == 1) email = account%as_text(1, 'email')
     end if
-    csrf = '<input type="hidden" name="_csrf" value="'//html_escape(csrf_token(request))//'">'
-    html = page('Panel', '<h1>Hola, <em>'//html_escape(email)//'</em></h1>'//message(notice, kind)// &
-      '<p>Tu sesión vence tras una hora sin uso, y a las doce horas en cualquier caso.</p>'// &
-      '<p class="c">C ──── CAMBIAR CONTRASEÑA · cierra tus otras sesiones</p>'// &
-      '<form method="post" action="/panel/clave">'//csrf// &
+  end function email_of
+
+  function hidden_csrf(request) result(html)
+    type(request_t), intent(in) :: request
+    character(len=:), allocatable :: html
+    html = '<input type="hidden" name="_csrf" value="'//html_escape(csrf_token(request))//'">'
+  end function hidden_csrf
+
+  !> Resumen de la cuenta. Cambiar la contraseña es opcional y va en su propia página.
+  function panel(request, notice, kind) result(html)
+    type(request_t), intent(in) :: request
+    character(len=*), intent(in) :: notice, kind
+    character(len=:), allocatable :: html
+    html = page('Panel', '<h1>Hola, <em>'//html_escape(email_of(request))//'</em></h1>'//message(notice, kind)// &
+      '<p>Sesión iniciada. Vence tras una hora sin uso, y a las doce horas en cualquier caso.</p>'// &
+      '<p><a href="/panel/clave">Cambiar contraseña</a></p>'// &
+      '<form method="post" action="/salir">'//hidden_csrf(request)//'<button class="plain">Salir</button></form>')
+  end function panel
+
+  subroutine show_password(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    if (current_user_id(request) <= 0) then
+      call response%redirect('/entrar')
+      return
+    end if
+    call response%html(password_form(request, ''))
+  end subroutine show_password
+
+  function password_form(request, notice) result(html)
+    type(request_t), intent(in) :: request
+    character(len=*), intent(in) :: notice
+    character(len=:), allocatable :: html, email
+    email = email_of(request)
+    html = page('Cambiar contraseña', '<h1>Cambiar <em>contraseña</em></h1>'//message(notice, '')// &
+      '<p>Al cambiarla se cierran tus otras sesiones.</p>'// &
+      '<form method="post" action="/panel/clave">'//hidden_csrf(request)// &
       '<input type="text" name="username" value="'//html_escape(email)// &
       '" autocomplete="username" hidden>'// &
       '<label for="actual">Contraseña actual</label><input id="actual" name="actual" type="password" '// &
@@ -148,8 +180,8 @@ contains
       '<label for="repetida">Repite la nueva</label><input id="repetida" name="repetida" type="password" '// &
       'required minlength="12" autocomplete="new-password">'// &
       '<button>Cambiar contraseña</button></form>'// &
-      '<form method="post" action="/salir">'//csrf//'<button class="plain">Salir</button></form>')
-  end function panel
+      '<p><a href="/panel">Volver al panel</a></p>')
+  end function password_form
 
   subroutine submit_password(request, response)
     type(request_t), intent(in) :: request
@@ -164,11 +196,11 @@ contains
     end if
     call request%read_form(form, ok)
     if (.not. ok) then
-      call response%html(panel(request, 'El formulario no es válido', ''), 400)
+      call response%html(password_form(request, 'El formulario no es válido'), 400)
       return
     end if
     if (form%get('nueva') /= form%get('repetida') .or. len(form%get('nueva')) /= len(form%get('repetida'))) then
-      call response%html(panel(request, 'Las contraseñas nuevas no coinciden', ''), 422)
+      call response%html(password_form(request, 'Las contraseñas nuevas no coinciden'), 422)
       return
     end if
     call change_password(request, response, form%get('actual'), form%get('nueva'), error)
@@ -178,10 +210,10 @@ contains
       return
     end if
     select case (error%code)
-    case ('auth.invalid_credentials'); call response%html(panel(request, error%message, ''), 401)
-    case ('auth.weak_password'); call response%html(panel(request, error%message, ''), 422)
-    case ('auth.throttled'); call response%html(panel(request, error%message, ''), 429)
-    case default; call response%html(panel(request, 'No se pudo cambiar la contraseña', ''), 503)
+    case ('auth.invalid_credentials'); call response%html(password_form(request, error%message), 401)
+    case ('auth.weak_password'); call response%html(password_form(request, error%message), 422)
+    case ('auth.throttled'); call response%html(password_form(request, error%message), 429)
+    case default; call response%html(password_form(request, 'No se pudo cambiar la contraseña'), 503)
     end select
   end subroutine submit_password
 
