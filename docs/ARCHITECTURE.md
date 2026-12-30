@@ -9,6 +9,7 @@
 | `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
 | `src/data/` | PostgreSQL y query builder. `tendroforge_pg.c` es la frontera con libpq |
 | `src/admin/` | Sincronización de permisos y rol admin (`use_admin`) y el panel `/admin` (`use_admin_panel`), en HTML sin JavaScript |
+| `src/pages/` | Lo que comparten las páginas HTML generadas: marco, formularios, selectores y navegación |
 | `src/auth/` | Usuarios, sesiones, permisos y OIDC. Fronteras en C: `tendroforge_crypto.c` (libargon2, OpenSSL) y `tendroforge_fetch.c` (libcurl) |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
@@ -165,12 +166,14 @@ snapshot + .f90f ──forge build──> .f90              (commiteado; la CI c
 ```
 
 Piezas de `tools/forge`, de adentro hacia afuera: `forge_text` (sentencias, listas, corte de líneas),
-`forge_schema` (lee el snapshot), `forge_query` y `forge_entity` (una por extensión del lenguaje) y
-`forge_transpile` (recorre el archivo). Ninguna conoce PostgreSQL ni el framework. `forge_schema_export` es la
+`forge_schema` (lee el snapshot), `forge_query` (consultas), `forge_entity` (lee y comprueba un bloque `entity`),
+`forge_entity_code` (escribe su módulo) y `forge_transpile` (recorre el archivo). Ninguna conoce PostgreSQL ni el framework. `forge_schema_export` es la
 excepción: usa `tendroforge` para aplicar las migraciones con el mismo motor que la app.
 
 El código generado es delgado a propósito: leer campos, filtros y claves, pasar a JSON y responder errores
-está en `tendroforge_entity`, que se prueba una vez y se corrige sin regenerar.
+está en `tendroforge_entity`, que se prueba una vez y se corrige sin regenerar. Las páginas usan
+`tendroforge_pages`, que escapa todo valor: el código generado no puede olvidarlo. API y páginas guardan con las
+mismas rutinas (`insert_row`, `change_row`, `remove_row`), así que ninguna puede saltarse una regla de la otra.
 
 - **La base es la fuente de verdad.** Tablas, columnas, tipos, nulos y claves salen de las migraciones.
   Nadie escribe a mano un `.proto` ni un tipo de entidad. Las migraciones siguen siendo SQL escrito a
@@ -254,8 +257,8 @@ salen del mismo snapshot. Los clientes generan su código desde el `.proto` con 
    clientes de API (OAuth2 client credentials), proveedores OIDC en la base con secretos cifrados, la
    documentación de la API en `/_tf/api`, generada desde el registro de rutas, y el panel `/admin`,
    escrito a mano. Sus patrones repetidos están en [Patrones del panel](#patrones-del-panel).
-5. **En curso.** Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON) y el glosario, según
-   [Generación desde la base](#generación-desde-la-base). Falta: páginas HTML de cada entidad, `new app` y protobuf.
+5. **En curso.** Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML) y el
+   glosario, según [Generación desde la base](#generación-desde-la-base). Falta: `new app` y protobuf.
    De cada tabla saldrá también un `.proto`, servido como
    Connect unario sobre HTTP/1.1 (binario y proto3-JSON). gRPC queda fuera porque exige HTTP/2, y
    libmicrohttpd no lo tiene. Es trabajo de build, no un middleware: cambiar el contrato en caliente

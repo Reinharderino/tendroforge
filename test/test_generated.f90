@@ -11,6 +11,7 @@ program test_generated
   use tendroforge_error, only: error_t
   use tendroforge_http, only: new_request, request_t, response_t
   use tendroforge_json, only: json_parse, json_t
+  use tendroforge_pages, only: set_page_layout
   implicit none
 
   character(len=*), parameter :: SCHEMA = 'tf_generated_test'
@@ -23,6 +24,9 @@ program test_generated
   call test_update()
   call test_list()
   call test_delete()
+  call test_pages()
+  call test_page_forms()
+  call test_page_layout()
   call finish()
 
 contains
@@ -60,7 +64,11 @@ contains
 
     if (present(body)) then
       request = new_request(method, target, body)
-      call request%add_header('Content-Type', 'application/json')
+      if (index(target, '/ver/') == 1) then
+        call request%add_header('Content-Type', 'application/x-www-form-urlencoded')
+      else
+        call request%add_header('Content-Type', 'application/json')
+      end if
     else
       request = new_request(method, target)
     end if
@@ -174,7 +182,6 @@ contains
     call expect('regla propia', 'POST', '/gadgets', 422, '{"name":"prohibido"}', fragment='no se permite')
     call expect('tras un rechazo la conexion sigue util', 'GET', '/gadgets', 200)
     call expect('update no declarado', 'PATCH', '/piezas/1', 405, '{}')
-    call expect('list no declarado', 'GET', '/piezas', 405)
   end subroutine test_rejections
 
   subroutine test_update()
@@ -261,5 +268,122 @@ contains
     call check('audita una sola vez, solo lo que ocurrio', .not. allocated(error))
     if (.not. allocated(error)) call check('una fila de auditoria', result%as_int(1, 'n') == 1)
   end subroutine test_delete
+
+  subroutine test_pages()
+    type(error_t), allocatable :: error
+    type(response_t) :: response
+    character(len=:), allocatable :: id
+
+    call db_execute('delete from piezas', error=error)
+    call db_execute('delete from gadgets', error=error)
+    call expect('lista vacia', 'GET', '/ver/gadgets', 200, fragment='No hay registros')
+    id = created('{"name":"<script>alert(1)</script>","init":3,"peso":0.1,"activo":true,"nivel":2}')
+    id = created('{"name":"b","nivel":1}')
+    id = created('{"name":"c","nivel":0}')
+    call send('GET', '/ver/gadgets', response)
+    call check('es HTML', response%content_type == 'text/html; charset=utf-8')
+    call check('escapa los datos', index(response%body, '&lt;script&gt;alert') > 0 .and. &
+               index(response%body, '<script') == 0)
+    call check('escapa el titulo', index(response%body, '<h1>Gadgets &amp; &lt;más&gt;</h1>') > 0)
+    call check('escapa las etiquetas', index(response%body, '<th>Nombre &lt;propio&gt;</th>') > 0)
+    call check('real corto', index(response%body, '<td>0.1</td>') > 0)
+    call check('booleano y nulo', index(response%body, '<td>Sí</td>') > 0 .and. index(response%body, '<td>—</td>') > 0)
+    call check('no menciona lo oculto', index(response%body, 'Datos') == 0)
+    call check('no se guarda en cache', response%headers%get('Cache-Control') == 'no-store')
+    call check('enlace a la pagina siguiente', index(response%body, 'offset=2') > 0 .and. &
+               index(response%body, 'Anteriores') == 0)
+    call check('sin permiso no ofrece borrar', index(response%body, '/borrar') == 0)
+    call expect('con permiso lo ofrece', 'GET', '/ver/gadgets', 200, permissions=' gadgets.borrar ', fragment='/borrar')
+    call expect('la pagina conserva los filtros', 'GET', '/ver/gadgets?q=%26&offset=2', 200, fragment='q=%26&amp;offset=0')
+    call expect('filtros en blanco no filtran', 'GET', '/ver/gadgets?q=&activo=&init=&offset=2', 200, fragment='<td>c</td>')
+    call expect('filtro marcado', 'GET', '/ver/gadgets?activo=true', 200, fragment='<option value="true" selected>')
+    call expect('filtro invalido: aviso, no caida', 'GET', '/ver/gadgets?init=x', 400, fragment='role="alert"')
+    call expect('aviso conocido', 'GET', '/ver/gadgets?aviso=creado', 200, fragment='Creado.')
+    call send('GET', '/ver/gadgets?aviso=Tu%20cuenta%20fue%20robada', response)
+    call check('la URL no puede inventar un aviso', index(response%body, 'robada') == 0)
+    call expect('la API no se ve afectada', 'GET', '/gadgets', 200, fragment='"items":[')
+  end subroutine test_pages
+
+  subroutine test_page_forms()
+    type(response_t) :: response
+    type(error_t), allocatable :: error
+    type(result_t) :: result
+    character(len=:), allocatable :: id
+    character(len=*), parameter :: ALLOWED = ' gadgets.borrar '
+
+    call send('GET', '/ver/gadgets/nuevo', response)
+    call check('formulario de alta', response%status == 200 .and. index(response%body, 'name="_csrf"') > 0)
+    call check('campo obligatorio', index(response%body, '<textarea rows="4" name="name" required>') > 0)
+    call check('largo maximo', index(response%body, 'name="column" maxlength="3"') > 0)
+    call check('no ofrece los de solo lectura', index(response%body, 'name="revision"') == 0)
+    call check('tipos de control', index(response%body, 'type="date" name="fecha"') > 0 .and. &
+               index(response%body, 'type="datetime-local"') > 0)
+
+    call send('POST', '/ver/gadgets/nuevo', response, 'name=desde+la+web&init=5&column=&peso=2.50&activo=false&'// &
+              'fecha=2026-12-30&hecho_en=2026-12-30T10:00&precio=9.90&a=l%C3%ADnea+1%0D%0Al%C3%ADnea+2')
+    call check('crea y redirige | '//response%body, response%status == 303)
+    call check_text('vuelve a la lista', response%headers%get('Location'), '/ver/gadgets?aviso=creado')
+    call db_query("select id, init, ""column"" is null as vacio, peso = 2.5 as real_ok, activo, revision from gadgets "// &
+                  "where name = 'desde la web'", result=result, error=error)
+    call check('se guardo una vez', result%rows() == 1)
+    if (result%rows() /= 1) return
+    id = result%as_text(1, 'id')
+    call check('vacio es NULL', result%as_logical(1, 'vacio'))
+    call check('tipos convertidos', result%as_int(1, 'init') == 5 .and. result%as_logical(1, 'real_ok') .and. &
+               .not. result%as_logical(1, 'activo'))
+    call check('corren los mismos ganchos que en la API', result%as_int(1, 'revision') == 1)
+
+    call expect('obligatorio vacio', 'POST', '/ver/gadgets/nuevo', 422, 'name=&init=77', fragment='Falta completar')
+    call expect('conserva lo escrito', 'POST', '/ver/gadgets/nuevo', 422, 'name=&init=77', fragment='value="77"')
+    call expect('devuelve escapado lo hostil', 'POST', '/ver/gadgets/nuevo', 422, 'name=&column=%22%3E%3Cb', &
+                fragment='value="&quot;&gt;&lt;b"')
+    call expect('numero mal escrito', 'POST', '/ver/gadgets/nuevo', 422, 'name=x&init=1.5', fragment='entero')
+    call expect('regla propia en el formulario', 'POST', '/ver/gadgets/nuevo', 422, 'name=prohibido', &
+                fragment='Ese nombre no se permite')
+    call expect('la base rechaza', 'POST', '/ver/gadgets/nuevo', 422, 'name=x&fecha=2026-02-31', fragment='no es válido')
+    call expect('un campo de solo lectura se ignora', 'POST', '/ver/gadgets/nuevo', 303, 'name=colado&revision=99')
+    call db_query("select revision from gadgets where name = 'colado'", result=result, error=error)
+    call check('y no se escribe', result%as_int(1, 'revision') == 1)
+
+    call expect('edicion muestra lo guardado', 'GET', '/ver/gadgets/'//id, 200, fragment='value="2.5"')
+    call expect('muestra los de solo lectura como texto', 'GET', '/ver/gadgets/'//id, 200, fragment='Revision: 1')
+    call expect('guarda', 'POST', '/ver/gadgets/'//id, 303, 'name=editado&init=')
+    call db_query("select name, init is null as vacio, peso from gadgets where id = '"//id//"'", result=result, error=error)
+    call check('cambia, borra y deja lo que no vino', result%as_text(1, 'name') == 'editado' .and. &
+               result%as_logical(1, 'vacio') .and. .not. result%is_null(1, 'peso'))
+    call expect('editar lo inexistente', 'GET', '/ver/gadgets/00000000-0000-0000-0000-000000000000', 404, &
+                fragment='Volver a la lista')
+    call expect('guardar lo inexistente', 'POST', '/ver/gadgets/00000000-0000-0000-0000-000000000000', 404, 'name=x')
+
+    call expect('selector con el texto de la otra tabla', 'GET', '/ver/piezas/nuevo', 200, &
+                fragment='<option value="'//id//'">editado</option>')
+    call expect('crea con referencia', 'POST', '/ver/piezas/nuevo', 303, 'gadget_id='//id)
+    call expect('la lista muestra el texto', 'GET', '/ver/piezas', 200, fragment='<td>editado</td>')
+
+    call expect('borrar pide permiso', 'GET', '/ver/gadgets/'//id//'/borrar', 401)
+    call expect('borrar pide confirmacion', 'GET', '/ver/gadgets/'//id//'/borrar', 200, permissions=ALLOWED, &
+                fragment='<form method="post"')
+    call expect('borrar en uso lo explica', 'POST', '/ver/gadgets/'//id//'/borrar', 409, '', permissions=ALLOWED, &
+                fragment='en uso')
+    call db_execute('delete from piezas', error=error)
+    call expect('borra', 'POST', '/ver/gadgets/'//id//'/borrar', 303, '', permissions=ALLOWED)
+    call expect('ya no existe', 'GET', '/ver/gadgets/'//id, 404)
+
+    call db_execute("insert into gadgets(name) select 'g' || n from generate_series(1, 501) n", error=error)
+    call expect('con demasiadas opciones pide el identificador', 'GET', '/ver/piezas/nuevo', 200, &
+                fragment='<input type="text" name="gadget_id"')
+  end subroutine test_page_forms
+
+  subroutine test_page_layout()
+    call set_page_layout(own_layout)
+    call expect('marco propio', 'GET', '/ver/gadgets/nuevo', 200, fragment='<mi-marco GET>')
+  end subroutine test_page_layout
+
+  function own_layout(request, title, content) result(html)
+    type(request_t), intent(in) :: request
+    character(len=*), intent(in) :: title, content
+    character(len=:), allocatable :: html
+    html = '<mi-marco '//request%method//'>'//title//content
+  end function own_layout
 
 end program test_generated

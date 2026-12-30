@@ -18,7 +18,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | Hecha |
 | 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Hecha |
 | 4. Administración del sistema base (usuarios, roles, permisos, vencimientos, auditoría, clientes de API, OIDC) | Hecha: catálogo, vencimientos, auditoría, clientes de API, proveedores OIDC en la base, documentación de la API (`/_tf/api`) y panel `/admin` |
-| 5. Generador desde la base | En curso. Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON) y glosario. Falta: páginas HTML, `new app` y `.proto` |
+| 5. Generador desde la base | En curso. Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML) y glosario. Falta: `new app` y `.proto` |
 
 ## Qué funciona hoy
 
@@ -37,8 +37,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
   parámetros por construcción.
 - Consultas con lambdas en archivos `.f90f` (`from(t)%where(p => p%precio > x)%take(20)`), que
   `forge build` convierte en llamadas al builder. La CI comprueba que los generados estén al día.
-- CRUD desde la base: un bloque `entity` de unas 15 líneas en un `.f90f` genera la API JSON completa de una tabla
-  (permisos, filtros, búsqueda, páginas, validación, auditoría), con reglas propias en un submódulo aparte.
+- CRUD desde la base: un bloque `entity` de unas 15 líneas en un `.f90f` genera la API JSON de una tabla
+  (permisos, filtros, búsqueda, páginas, validación, auditoría) y, con `pages`, su interfaz HTML sin JavaScript, con reglas propias en un submódulo aparte.
 - Lectura de JSON estricta (RFC 8259) con JSON Pointer: rechaza claves duplicadas, UTF-8 inválido y
   anidamiento de más de 64 niveles. `request%read_json` exige `application/json`.
 - Usuarios con Argon2id, login con límite de intentos y tiempos iguales, sesiones en PostgreSQL
@@ -51,7 +51,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 
 ## Qué se comprobó
 
-- 671 comprobaciones del framework, 241 de `forge` (176 son del glosario), las pruebas del catálogo y del saludo de ejemplo y
+- 750 comprobaciones del framework, 288 de `forge` (204 son del glosario), las pruebas del catálogo y del saludo de ejemplo y
   las de punta a punta: todas pasan. Las unitarias y las del ejemplo, bajo valgrind.
 - Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers
   con la base activa.
@@ -94,7 +94,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Documentación de la API | Generada por el framework (`/_tf/api`), sin OpenAPI ni herramientas externas |
 | Landing | Fuera del repo: vive en srv1; el README la enlaza |
 
-Propuesto y aún por validar: HTML desde el servidor con htmx para el frontend.
+El frontend generado es HTML del servidor sin JavaScript, como `/admin`. La propuesta inicial de
+sumar htmx sigue sin validar: hoy no se usa.
 
 ## Pendiente de decidir
 

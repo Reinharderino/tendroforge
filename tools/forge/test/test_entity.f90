@@ -15,11 +15,15 @@ program test_entity
     '  column costo numeric(12,2)'//NL// &
     '  column creado_en timestamptz not_null default'//NL// &
     '  column datos jsonb'//NL// &
+    'table categorias'//NL// &
+    '  column id integer not_null generated primary_key'//NL//'  column nombre text not_null'//NL// &
+    '  column orden integer'//NL// &
     'table sin_clave'//NL//'  column a text'//NL// &
     'table clave_manual'//NL//'  column codigo text not_null primary_key'//NL// &
     'table request'//NL//'  column id bigint not_null generated primary_key'//NL
   character(len=*), parameter :: BASE = 'entity productos'//NL//"  path('/api/productos')"//NL//'  hidden(datos)'//NL
   character(len=*), parameter :: FINISH = 'end entity productos'//NL
+  character(len=*), parameter :: PAGES = '  list public'//NL//"  pages('/productos')"//NL
   integer :: passed = 0, failed = 0
   type(schema_t) :: schema
 
@@ -32,7 +36,7 @@ contains
   subroutine run()
     character(len=:), allocatable :: error, output
     call parse_schema(SNAPSHOT, schema, error)
-    call record('lee el snapshot', len(error) == 0 .and. size(schema%tables) == 4, error)
+    call record('lee el snapshot', len(error) == 0 .and. size(schema%tables) == 5, error)
     if (len(error) > 0) return
     call record('conserva los atributos', schema%tables(1)%columns(2)%max_length == 80 .and. &
                 schema%tables(1)%columns(1)%generated .and. schema%tables(1)%columns(4)%has_default, '')
@@ -57,6 +61,34 @@ contains
     call expect_absent('lo oculto no sale en JSON', '  show public'//NL//'  hidden(costo)'//NL, "json_add(json, 'costo'")
     call expect_absent('lo de solo lectura no se lee', '  create public'//NL//'  readonly(creado_en)'//NL, &
                        "read_field(body, 'creado_en'")
+
+    call expect_generated('paginas: ruta de lista', PAGES, "call app%get('/productos', list_page")
+    call expect_generated('paginas: heredan el acceso', "  list permission('p.ver')"//NL//"  pages('/productos')"//NL, &
+                          "list_page, permission='p.ver'")
+    call expect_absent('paginas: sin create no hay alta', PAGES, 'new_page')
+    call expect_absent('sin pages no hay HTML', '  list public'//NL, 'list_page')
+    call expect_generated('titulo', PAGES//"  title('Mis cosas')"//NL, "'Mis cosas'")
+    call expect_generated('titulo por defecto', PAGES, "'Productos'")
+    call expect_generated('etiqueta', PAGES//"  label(precio, 'Precio de venta')"//NL, '<th>Precio de venta</th>')
+    call expect_generated('etiqueta por defecto', PAGES, '<th>Creado en</th>')
+    call expect_absent('columns limita la tabla', PAGES//'  columns(nombre)'//NL, 'cell(row%precio)')
+    call expect_generated('selector', PAGES//'  create public'//NL//'  reference(categoria_id, nombre)'//NL, &
+                          "load_options('categorias', 'id', 'nombre'")
+    call expect_absent('lo oculto no llega al HTML', PAGES//'  create public'//NL//'  hidden(costo)'//NL, 'cell(row%costo)')
+
+    call expect_error('pages sin list', BASE//'  show public'//NL//"  pages('/p')"//NL//FINISH, ':1: ', 'list')
+    call expect_error('pages igual a path', BASE//'  list public'//NL//"  pages('/api/productos')"//NL//FINISH, ':1: ', &
+                      'distinta')
+    call expect_error('title sin pages', BASE//'  list public'//NL//"  title('X')"//NL//FINISH, ':1: ', 'pages')
+    call expect_error('columns de columna oculta', BASE//PAGES//'  hidden(costo)'//NL//'  columns(costo)'//NL//FINISH, &
+                      ':1: ', 'oculta')
+    call expect_error('label sin texto', BASE//PAGES//'  label(precio)'//NL//FINISH, ':6: ', 'label')
+    call expect_error('reference sin clave foranea', BASE//PAGES//'  reference(precio, nombre)'//NL//FINISH, ':6: ', &
+                      'foránea')
+    call expect_error('reference a columna inexistente', BASE//PAGES//'  reference(categoria_id, color)'//NL//FINISH, &
+                      ':6: ', 'color')
+    call expect_error('reference a columna que no es texto', BASE//PAGES//'  reference(categoria_id, orden)'//NL//FINISH, &
+                      ':6: ', 'texto')
 
     call expect_error('tabla inexistente', 'entity nada'//NL//'end entity'//NL, 'ejemplo.f90f:1: ', 'productos, ')
     call expect_error('nombre de cierre', BASE//'  list public'//NL//'end entity otra'//NL, ':5: ', 'productos')

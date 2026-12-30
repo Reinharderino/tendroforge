@@ -6,9 +6,12 @@ module gadgets_entity
   use, intrinsic :: iso_fortran_env, only: int64, real64
   use tendroforge, only: app_t, column_t, error_t, request_t, response_t, table_t, AUTHENTICATED
   use tendroforge, only: operator(==), respond_error, query_t, result_t, db_fetch, load_value, &
-      load_timestamp, read_page, to_text, read_filter, ilike, like_pattern, operator(.or.), &
-      json_add, read_key, fail, changes_t, json_t, read_field, read_object, set_value, db_insert, &
-      db_update, db_delete, db_begin, db_commit, db_rollback, audit
+      load_timestamp, read_page, to_text, pair_list_t, cell, entity_page, error_response, &
+      form_value, link_to, notice_html, pager, action_notice, has_permission, filter_field, &
+      form_field, input_field, read_entity_form, static_field, entity_error_page, entity_form, &
+      read_filter, ilike, like_pattern, operator(.or.), json_add, read_key, fail, changes_t, &
+      json_t, read_field, read_object, set_value, db_insert, db_update, db_delete, db_begin, &
+      db_commit, db_rollback, audit
   implicit none
   private
   public :: gadgets, gadgets_t, gadgets_row_t, init_gadgets, register_gadgets
@@ -128,49 +131,27 @@ contains
         summary='Cambia los campos enviados de una fila de gadgets.')
     call app%delete('/gadgets/{id}', delete_row, permission='gadgets.borrar', &
         summary='Borra una fila de gadgets.')
+    call app%get('/ver/gadgets', list_page, summary='Página: lista de gadgets.')
+    call app%get('/ver/gadgets/nuevo', new_page, summary='Página: formulario de alta.')
+    call app%post('/ver/gadgets/nuevo', new_submit, summary='Página: guarda el alta.')
+    call app%get('/ver/gadgets/{id}', edit_page, summary='Página: formulario de edición.')
+    call app%post('/ver/gadgets/{id}', edit_submit, summary='Página: guarda los cambios.')
+    call app%get('/ver/gadgets/{id}/borrar', delete_page, permission='gadgets.borrar', &
+        summary='Página: confirma el borrado.')
+    call app%post('/ver/gadgets/{id}/borrar', delete_submit, permission='gadgets.borrar', &
+        summary='Página: borra.')
   end subroutine register_gadgets
 
   subroutine list_rows(request, response)
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response
     type(error_t), allocatable :: error
-    type(query_t) :: query
     type(result_t) :: result
     type(gadgets_row_t) :: row
     character(len=:), allocatable :: items
-    character(len=:), allocatable :: search_text
-    character(len=:), allocatable :: by_name
-    integer, allocatable :: by_init
-    real(real64), allocatable :: by_peso
-    logical, allocatable :: by_activo
-    integer(int64), allocatable :: by_grande
     integer :: limit, offset, i
 
-    call read_page(request, 2, 3, limit, offset, error)
-    call read_filter(request, 'name', by_name, error)
-    call read_filter(request, 'init', by_init, error)
-    call read_filter(request, 'peso', by_peso, error)
-    call read_filter(request, 'activo', by_activo, error)
-    call read_filter(request, 'grande', by_grande, error)
-    call read_filter(request, 'q', search_text, error)
-    if (allocated(error)) then
-      call respond_error(request, response, error)
-      return
-    end if
-    call query%from(gadgets)
-    if (allocated(by_name)) call query%where(gadgets%name == by_name)
-    if (allocated(by_init)) call query%where(gadgets%init_ == by_init)
-    if (allocated(by_peso)) call query%where(gadgets%peso == by_peso)
-    if (allocated(by_activo)) call query%where(gadgets%activo == by_activo)
-    if (allocated(by_grande)) call query%where(gadgets%grande == by_grande)
-    if (allocated(search_text)) call query%where(ilike(gadgets%name, like_pattern(search_text)) &
-        .or. ilike(gadgets%column_, like_pattern(search_text)))
-    call query%order_by(gadgets%nivel, descending=.true.)
-    call query%order_by(gadgets%name)
-    call query%order_by(gadgets%id)
-    call query%limit(limit + 1)  ! una de más: dice si queda otra página
-    call query%offset(offset)
-    call db_fetch(query, result, error)
+    call fetch_rows(request, result, limit, offset, error)
     if (allocated(error)) then
       call respond_error(request, response, error)
       return
@@ -207,22 +188,412 @@ contains
     type(response_t), intent(inout) :: response
     type(error_t), allocatable :: error
     type(json_t) :: body
-    type(changes_t) :: changes
     type(gadgets_row_t) :: row
     logical :: seen(16)
-    type(result_t) :: result
-    character(len=:), allocatable :: key
+    character(len=:), allocatable :: id
 
     call read_object(request, &
         'name init column peso alto nivel fecha hecho_en activo grande precio a b c d e', body, &
         error)
     call read_row(body, row, seen, .true., error)
-    if (.not. allocated(error)) call db_begin(error)
+    if (.not. allocated(error)) call insert_row(request, row, seen, id, error)
+    if (allocated(error)) then
+      call respond_error(request, response, error)
+      return
+    end if
+    call response%add_header('Location', '/gadgets/'//id)
+    call response%json(row_json(row), 201)
+  end subroutine create_row
+
+  !> Solo cambia los campos que llegan; un null los deja en NULL.
+  subroutine update_row(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    type(error_t), allocatable :: error
+    type(json_t) :: body
+    type(gadgets_row_t) :: input, row
+    logical :: seen(16)
+    character(len=:), allocatable :: key
+
+    call read_key(request, key, error)
+    call read_object(request, &
+        'name init column peso alto nivel fecha hecho_en activo grande precio a b c d e', body, &
+        error)
+    call read_row(body, input, seen, .false., error)
+    if (.not. allocated(error)) call change_row(request, key, input, seen, row, error)
+    if (allocated(error)) then
+      call respond_error(request, response, error)
+      return
+    end if
+    call response%json(row_json(row))
+  end subroutine update_row
+
+  subroutine delete_row(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    type(error_t), allocatable :: error
+    character(len=:), allocatable :: key
+
+    call read_key(request, key, error)
+    if (.not. allocated(error)) call remove_row(request, key, error)
+    if (allocated(error)) then
+      call respond_error(request, response, error)
+      return
+    end if
+    response%status = 204
+  end subroutine delete_row
+
+  subroutine list_page(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    type(error_t), allocatable :: error
+    type(result_t) :: result
+    type(gadgets_row_t) :: row
+    type(pair_list_t) :: values
+    character(len=:), allocatable :: html, items, message
+    integer :: limit, offset, status, i
+
+    call fetch_rows(request, result, limit, offset, error)
+    status = 200
+    message = ''
+    if (allocated(error)) call error_response(request, error, status, message)
+    html = action_notice(request)//notice_html(message, .false.)
+    html = html//'<p>'//link_to('/ver/gadgets/nuevo', 'Nuevo')//'</p>'
+    html = html//'<form method="get" action="/ver/gadgets" class="grid filters">'
+    html = html//filter_field(request, 'q', 'Buscar', 'text')
+    html = html//filter_field(request, 'name', 'Nombre <propio>', 'long')
+    html = html//filter_field(request, 'init', 'Init', 'int')
+    html = html//filter_field(request, 'peso', 'Peso', 'real')
+    html = html//filter_field(request, 'activo', 'Activo', 'logical')
+    html = html//filter_field(request, 'grande', 'Grande', 'int')
+    html = html//'<button class="plain">Filtrar</button></form>'
+    if (status == 200) then
+      items = ''
+      do i = 1, min(result%rows(), limit)
+        call load_row(result, i, row)
+        values = row_values(row)
+        items = items//'<tr>'
+        items = items//cell(row%id)
+        items = items//cell(row%name)
+        items = items//cell(row%init_)
+        items = items//cell(row%column_)
+        items = items//cell(row%peso)
+        items = items//cell(row%alto)
+        items = items//cell(row%nivel)
+        items = items//cell(row%fecha)
+        items = items//cell(row%hecho_en)
+        items = items//cell(row%activo)
+        items = items//cell(row%grande)
+        items = items//cell(row%precio)
+        items = items//cell(row%revision)
+        items = items//cell(row%duplicado)
+        items = items//cell(row%a)
+        items = items//cell(row%b)
+        items = items//cell(row%c)
+        items = items//cell(row%d)
+        items = items//cell(row%e)
+        items = items//'<td>'
+        items = items//link_to('/ver/gadgets/'//values%get('id'), 'Editar')//' '
+        if (has_permission(request, 'gadgets.borrar')) items = &
+            items//link_to('/ver/gadgets/'//values%get('id')//'/borrar', 'Borrar')
+        items = items//'</td>'
+        items = items//'</tr>'
+      end do
+      if (result%rows() == 0) then
+        html = html//'<p>No hay registros.</p>'
+      else
+        html = html//'<div class="scroll"><table><thead><tr>'
+        html = html//'<th>Id</th>'
+        html = html//'<th>Nombre &lt;propio&gt;</th>'
+        html = html//'<th>Init</th>'
+        html = html//'<th>Column</th>'
+        html = html//'<th>Peso</th>'
+        html = html//'<th>Alto</th>'
+        html = html//'<th>Nivel</th>'
+        html = html//'<th>Fecha</th>'
+        html = html//'<th>Hecho en</th>'
+        html = html//'<th>Activo</th>'
+        html = html//'<th>Grande</th>'
+        html = html//'<th>Precio</th>'
+        html = html//'<th>Revision</th>'
+        html = html//'<th>Duplicado</th>'
+        html = html//'<th>A</th>'
+        html = html//'<th>B</th>'
+        html = html//'<th>C</th>'
+        html = html//'<th>D</th>'
+        html = html//'<th>E</th>'
+        html = html//'<th></th>'
+        html = html//'</tr></thead><tbody>'//items//'</tbody></table></div>'
+      end if
+      html = html//pager(request, '/ver/gadgets', limit, offset, result%rows() > limit)
+    end if
+    call entity_page(request, response, 'Gadgets & <más>', html, status)
+  end subroutine list_page
+
+  subroutine new_page(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    type(pair_list_t) :: values
+    call show_form(request, response, values, .true., '', 200)
+  end subroutine new_page
+
+  subroutine new_submit(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    type(error_t), allocatable :: error
+    type(pair_list_t) :: form
+    type(gadgets_row_t) :: row
+    logical :: seen(16)
+    character(len=:), allocatable :: id, message
+    integer :: status
+
+    call read_entity_form(request, form, error)
+    call read_form_row(form, row, seen, error)
+    if (.not. allocated(error)) call insert_row(request, row, seen, id, error)
+    if (allocated(error)) then
+      call error_response(request, error, status, message)
+      call show_form(request, response, form, .true., message, status)
+      return
+    end if
+    call response%redirect('/ver/gadgets?aviso=creado')
+  end subroutine new_submit
+
+  subroutine edit_page(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    type(error_t), allocatable :: error
+    type(gadgets_row_t) :: row
+    character(len=:), allocatable :: key
+
+    call read_key(request, key, error)
+    if (.not. allocated(error)) call find_row(key, row, error)
+    if (allocated(error)) then
+      call entity_error_page(request, response, 'Gadgets & <más>', '/ver/gadgets', error)
+      return
+    end if
+    call show_form(request, response, row_values(row), .false., '', 200)
+  end subroutine edit_page
+
+  subroutine edit_submit(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    type(error_t), allocatable :: error
+    type(pair_list_t) :: form
+    type(gadgets_row_t) :: input, row
+    logical :: seen(16)
+    character(len=:), allocatable :: message
+    integer :: status
+    character(len=:), allocatable :: key
+
+    call read_key(request, key, error)
+    call read_entity_form(request, form, error)
+    call read_form_row(form, input, seen, error)
+    if (.not. allocated(error)) call change_row(request, key, input, seen, row, error)
+    if (allocated(error)) then
+      if (error%code == 'entity.not_found') then
+        call entity_error_page(request, response, 'Gadgets & <más>', '/ver/gadgets', error)
+        return
+      end if
+      call error_response(request, error, status, message)
+      call show_form(request, response, form, .false., message, status)
+      return
+    end if
+    call response%redirect('/ver/gadgets?aviso=guardado')
+  end subroutine edit_submit
+
+  !> Pide confirmación: un enlace nunca borra.
+  subroutine delete_page(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    type(error_t), allocatable :: error
+    type(gadgets_row_t) :: row
+    type(pair_list_t) :: values
+    character(len=:), allocatable :: key
+
+    call read_key(request, key, error)
+    if (.not. allocated(error)) call find_row(key, row, error)
+    if (allocated(error)) then
+      call entity_error_page(request, response, 'Gadgets & <más>', '/ver/gadgets', error)
+      return
+    end if
+    values = row_values(row)
+    call entity_page(request, response, 'Gadgets & <más>', &
+        '<p>¿Borrar este registro? No se puede deshacer.</p>'// static_field(values, 'name', &
+        'Nombre <propio>')// entity_form(request, '/ver/gadgets/'//request%param('id')//'/borrar', &
+        '', 'Borrar')// '<p>'//link_to('/ver/gadgets', 'Cancelar')//'</p>')
+  end subroutine delete_page
+
+  subroutine delete_submit(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    type(error_t), allocatable :: error
+    character(len=:), allocatable :: key
+
+    call read_key(request, key, error)
+    if (.not. allocated(error)) call remove_row(request, key, error)
+    if (allocated(error)) then
+      call entity_error_page(request, response, 'Gadgets & <más>', '/ver/gadgets', error)
+      return
+    end if
+    call response%redirect('/ver/gadgets?aviso=borrado')
+  end subroutine delete_submit
+
+  subroutine show_form(request, response, values, creating, message, status)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    type(pair_list_t), intent(in) :: values
+    logical, intent(in) :: creating
+    character(len=*), intent(in) :: message
+    integer, intent(in) :: status
+    character(len=:), allocatable :: html
+
+    html = ''
+    html = html//input_field(values, 'name', 'Nombre <propio>', 'long', required=.true.)
+    html = html//input_field(values, 'init', 'Init', 'int')
+    html = html//input_field(values, 'column', 'Column', 'text', max_length=3)
+    html = html//input_field(values, 'peso', 'Peso', 'real')
+    html = html//input_field(values, 'alto', 'Alto', 'real')
+    html = html//input_field(values, 'nivel', 'Nivel', 'int')
+    html = html//input_field(values, 'fecha', 'Fecha', 'date')
+    html = html//input_field(values, 'hecho_en', 'Hecho en', 'datetime')
+    html = html//input_field(values, 'activo', 'Activo', 'logical')
+    html = html//input_field(values, 'grande', 'Grande', 'int')
+    html = html//input_field(values, 'precio', 'Precio', 'decimal')
+    html = html//input_field(values, 'a', 'A', 'long')
+    html = html//input_field(values, 'b', 'B', 'long')
+    html = html//input_field(values, 'c', 'C', 'long')
+    html = html//input_field(values, 'd', 'D', 'long')
+    html = html//input_field(values, 'e', 'E', 'long')
+    if (creating) then
+      html = entity_form(request, '/ver/gadgets/nuevo', html, 'Crear')
+    else
+      html = entity_form(request, '/ver/gadgets/'//request%param('id'), html, 'Guardar')
+      html = html//static_field(values, 'id', 'Id')
+      html = html//static_field(values, 'revision', 'Revision')
+      html = html//static_field(values, 'duplicado', 'Duplicado')
+      if (has_permission(request, 'gadgets.borrar')) html = &
+          html//'<p>'//link_to('/ver/gadgets/'//request%param('id')//'/borrar', 'Borrar')//'</p>'
+    end if
+    html = notice_html(message, .false.)//html//'<p>'//link_to('/ver/gadgets', &
+        'Volver a la lista')//'</p>'
+    call entity_page(request, response, 'Gadgets & <más>', html, status)
+  end subroutine show_form
+
+  !> Como read_row, desde un formulario HTML: vacío es NULL.
+  subroutine read_form_row(form, row, seen, error)
+    type(pair_list_t), intent(in) :: form
+    type(gadgets_row_t), intent(inout) :: row
+    logical, intent(out) :: seen(:)
+    type(error_t), allocatable, intent(inout) :: error
+    seen = .false.
+    call form_field(form, 'name', 'Nombre <propio>', row%name, seen(1), error, not_null=.true., &
+        optional=.false.)
+    call form_field(form, 'init', 'Init', row%init_, seen(2), error, not_null=.false., &
+        optional=.false.)
+    call form_field(form, 'column', 'Column', row%column_, seen(3), error, not_null=.false., &
+        optional=.false., max_length=3)
+    call form_field(form, 'peso', 'Peso', row%peso, seen(4), error, not_null=.false., &
+        optional=.false.)
+    call form_field(form, 'alto', 'Alto', row%alto, seen(5), error, not_null=.false., &
+        optional=.false.)
+    call form_field(form, 'nivel', 'Nivel', row%nivel, seen(6), error, not_null=.false., &
+        optional=.false.)
+    call form_field(form, 'fecha', 'Fecha', row%fecha, seen(7), error, not_null=.false., &
+        optional=.false.)
+    call form_field(form, 'hecho_en', 'Hecho en', row%hecho_en, seen(8), error, not_null=.false., &
+        optional=.false.)
+    call form_field(form, 'activo', 'Activo', row%activo, seen(9), error, not_null=.false., &
+        optional=.false.)
+    call form_field(form, 'grande', 'Grande', row%grande, seen(10), error, not_null=.false., &
+        optional=.false.)
+    call form_field(form, 'precio', 'Precio', row%precio, seen(11), error, not_null=.false., &
+        optional=.false.)
+    call form_field(form, 'a', 'A', row%a, seen(12), error, not_null=.false., optional=.false.)
+    call form_field(form, 'b', 'B', row%b, seen(13), error, not_null=.false., optional=.false.)
+    call form_field(form, 'c', 'C', row%c, seen(14), error, not_null=.false., optional=.false.)
+    call form_field(form, 'd', 'D', row%d, seen(15), error, not_null=.false., optional=.false.)
+    call form_field(form, 'e', 'E', row%e, seen(16), error, not_null=.false., optional=.false.)
+  end subroutine read_form_row
+
+  !> Los campos visibles de la fila como textos, para mostrarlos o editarlos.
+  function row_values(row) result(values)
+    type(gadgets_row_t), intent(in) :: row
+    type(pair_list_t) :: values
+    call form_value(values, 'id', row%id)
+    call form_value(values, 'name', row%name)
+    call form_value(values, 'init', row%init_)
+    call form_value(values, 'column', row%column_)
+    call form_value(values, 'peso', row%peso)
+    call form_value(values, 'alto', row%alto)
+    call form_value(values, 'nivel', row%nivel)
+    call form_value(values, 'fecha', row%fecha)
+    call form_value(values, 'hecho_en', row%hecho_en)
+    call form_value(values, 'activo', row%activo)
+    call form_value(values, 'grande', row%grande)
+    call form_value(values, 'precio', row%precio)
+    call form_value(values, 'revision', row%revision)
+    call form_value(values, 'duplicado', row%duplicado)
+    call form_value(values, 'a', row%a)
+    call form_value(values, 'b', row%b)
+    call form_value(values, 'c', row%c)
+    call form_value(values, 'd', row%d)
+    call form_value(values, 'e', row%e)
+  end function row_values
+
+  !> Las filas que piden los filtros y la página de la URL, y una más si hay otra página.
+  subroutine fetch_rows(request, result, limit, offset, error)
+    type(request_t), intent(in) :: request
+    type(result_t), intent(out) :: result
+    integer, intent(out) :: limit, offset
+    type(error_t), allocatable, intent(inout) :: error
+    type(query_t) :: query
+    character(len=:), allocatable :: search_text
+    character(len=:), allocatable :: by_name
+    integer, allocatable :: by_init
+    real(real64), allocatable :: by_peso
+    logical, allocatable :: by_activo
+    integer(int64), allocatable :: by_grande
+
+    call read_page(request, 2, 3, limit, offset, error)
+    call read_filter(request, 'name', by_name, error)
+    call read_filter(request, 'init', by_init, error)
+    call read_filter(request, 'peso', by_peso, error)
+    call read_filter(request, 'activo', by_activo, error)
+    call read_filter(request, 'grande', by_grande, error)
+    call read_filter(request, 'q', search_text, error)
+    if (allocated(error)) return
+    call query%from(gadgets)
+    if (allocated(by_name)) call query%where(gadgets%name == by_name)
+    if (allocated(by_init)) call query%where(gadgets%init_ == by_init)
+    if (allocated(by_peso)) call query%where(gadgets%peso == by_peso)
+    if (allocated(by_activo)) call query%where(gadgets%activo == by_activo)
+    if (allocated(by_grande)) call query%where(gadgets%grande == by_grande)
+    if (allocated(search_text)) call query%where(ilike(gadgets%name, like_pattern(search_text)) &
+        .or. ilike(gadgets%column_, like_pattern(search_text)))
+    call query%order_by(gadgets%nivel, descending=.true.)
+    call query%order_by(gadgets%name)
+    call query%order_by(gadgets%id)
+    call query%limit(limit + 1)
+    call query%offset(offset)
+    call db_fetch(query, result, error)
+  end subroutine fetch_rows
+
+  !> Guarda una fila nueva, con sus reglas. `row` vuelve como quedó en la base.
+  subroutine insert_row(request, row, seen, id, error)
+    type(request_t), intent(in) :: request
+    type(gadgets_row_t), intent(inout) :: row
+    logical, intent(in) :: seen(:)
+    character(len=:), allocatable, intent(out) :: id
+    type(error_t), allocatable, intent(inout) :: error
+    type(changes_t) :: changes
+    type(result_t) :: result
+
+    id = ''
+    call db_begin(error)
     if (.not. allocated(error)) call gadgets_before_create(request, row, error)
     if (.not. allocated(error)) call gadgets_validate(row, error)
     if (allocated(error)) then
       call db_rollback()
-      call respond_error(request, response, error)
       return
     end if
     if (seen(1) .or. allocated(row%name)) call set_value(changes, gadgets%name, row%name)
@@ -249,44 +620,55 @@ contains
       call db_insert(gadgets, changes, error, returning=gadgets%id, result=result)
     end if
     if (.not. allocated(error)) then
-      key = result%as_text(1, 'id')
-      call find_row(key, row, error)
+      id = result%as_text(1, 'id')
+      call find_row(result%as_text(1, 'id'), row, error)
     end if
     if (.not. allocated(error)) call db_commit(error)
     if (allocated(error)) then
       call db_rollback()
-      call respond_error(request, response, error)
       return
     end if
-    call audit(request, 'gadgets.creado', 'gadgets', result%as_text(1, 'id'))
-    call response%add_header('Location', '/gadgets/'//result%as_text(1, 'id'))
-    call response%json(row_json(row), 201)
-  end subroutine create_row
+    call audit(request, 'gadgets.creado', 'gadgets', id)
+  end subroutine insert_row
 
-  !> Solo cambia los campos que llegan; un null los deja en NULL.
-  subroutine update_row(request, response)
+  !> Aplica a la fila los campos vistos de `input`, con sus reglas.
+  !> `row` vuelve como quedó en la base.
+  subroutine change_row(request, key, input, seen, row, error)
     type(request_t), intent(in) :: request
-    type(response_t), intent(inout) :: response
-    type(error_t), allocatable :: error
-    type(json_t) :: body
+    character(len=*), intent(in) :: key
+    type(gadgets_row_t), intent(inout) :: input
+    logical, intent(in) :: seen(:)
+    type(gadgets_row_t), intent(out) :: row
+    type(error_t), allocatable, intent(inout) :: error
     type(changes_t) :: changes
-    type(gadgets_row_t) :: row
-    logical :: seen(16)
-    character(len=:), allocatable :: key
     integer :: affected
 
-    call read_key(request, key, error)
-    call read_object(request, &
-        'name init column peso alto nivel fecha hecho_en activo grande precio a b c d e', body, &
-        error)
-    if (.not. allocated(error)) call db_begin(error)
+    call db_begin(error)
     if (.not. allocated(error)) call find_row(key, row, error)
-    call read_row(body, row, seen, .false., error)
-    if (.not. allocated(error)) call gadgets_before_update(request, row, error)
+    if (allocated(error)) then
+      call db_rollback()
+      return
+    end if
+    if (seen(1)) call move_alloc(input%name, row%name)
+    if (seen(2)) call move_alloc(input%init_, row%init_)
+    if (seen(3)) call move_alloc(input%column_, row%column_)
+    if (seen(4)) call move_alloc(input%peso, row%peso)
+    if (seen(5)) call move_alloc(input%alto, row%alto)
+    if (seen(6)) call move_alloc(input%nivel, row%nivel)
+    if (seen(7)) call move_alloc(input%fecha, row%fecha)
+    if (seen(8)) call move_alloc(input%hecho_en, row%hecho_en)
+    if (seen(9)) call move_alloc(input%activo, row%activo)
+    if (seen(10)) call move_alloc(input%grande, row%grande)
+    if (seen(11)) call move_alloc(input%precio, row%precio)
+    if (seen(12)) call move_alloc(input%a, row%a)
+    if (seen(13)) call move_alloc(input%b, row%b)
+    if (seen(14)) call move_alloc(input%c, row%c)
+    if (seen(15)) call move_alloc(input%d, row%d)
+    if (seen(16)) call move_alloc(input%e, row%e)
+    call gadgets_before_update(request, row, error)
     if (.not. allocated(error)) call gadgets_validate(row, error)
     if (allocated(error)) then
       call db_rollback()
-      call respond_error(request, response, error)
       return
     end if
     if (seen(1)) call set_value(changes, gadgets%name, row%name)
@@ -316,25 +698,21 @@ contains
     if (.not. allocated(error)) call db_commit(error)
     if (allocated(error)) then
       call db_rollback()
-      call respond_error(request, response, error)
       return
     end if
     if (changes%count() > 0) then
       call audit(request, 'gadgets.modificado', 'gadgets', request%param('id'))
     end if
-    call response%json(row_json(row))
-  end subroutine update_row
+  end subroutine change_row
 
-  subroutine delete_row(request, response)
+  subroutine remove_row(request, key, error)
     type(request_t), intent(in) :: request
-    type(response_t), intent(inout) :: response
-    type(error_t), allocatable :: error
+    character(len=*), intent(in) :: key
+    type(error_t), allocatable, intent(inout) :: error
     type(gadgets_row_t) :: row
-    character(len=:), allocatable :: key
     integer :: affected
 
-    call read_key(request, key, error)
-    if (.not. allocated(error)) call db_begin(error)
+    call db_begin(error)
     if (.not. allocated(error)) call find_row(key, row, error)
     if (.not. allocated(error)) call gadgets_before_delete(request, row, error)
     if (.not. allocated(error)) then
@@ -346,12 +724,10 @@ contains
     if (.not. allocated(error)) call db_commit(error)
     if (allocated(error)) then
       call db_rollback()
-      call respond_error(request, response, error)
       return
     end if
     call audit(request, 'gadgets.borrado', 'gadgets', request%param('id'))
-    response%status = 204
-  end subroutine delete_row
+  end subroutine remove_row
 
   !> Lee los campos que el cliente puede escribir. Al crear exige los obligatorios.
   subroutine read_row(body, row, seen, creating, error)
@@ -448,4 +824,4 @@ contains
   end function row_json
 
 end module gadgets_entity
-# 19 "gadgets.f90f"
+# 22 "gadgets.f90f"

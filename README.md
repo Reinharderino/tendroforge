@@ -350,6 +350,8 @@ entity productos
   readonly(creado_por, creado_en)
   audit
   hook(validate, before_create)     ! reglas propias, en un submódulo que regenerar no toca
+  pages('/productos')               ! además de la API, páginas HTML
+  reference(categoria_id, nombre)   ! la categoría se elige por su nombre
 end entity productos
 ```
 
@@ -357,6 +359,9 @@ end entity productos
 use productos_entity, only: register_productos
 call register_productos(app)
 ```
+
+Con `pages`, cada entidad tiene lista, alta, edición y borrado en HTML sin JavaScript, con los mismos permisos y reglas
+que la API. `set_page_layout(mi_marco)` cambia la cabecera y los estilos de todas.
 
 Al cambiar una tabla:
 

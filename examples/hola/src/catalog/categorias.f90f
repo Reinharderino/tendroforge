@@ -1,4 +1,4 @@
-!> CRUD de categorías, sin reglas propias.
+!> CRUD de categorías: API y páginas, sin reglas propias.
 entity categorias
   path('/api/categorias')
   list permission('catalogo.ver')
@@ -9,4 +9,6 @@ entity categorias
   search(nombre)
   order_by(nombre)
   audit
+  pages('/categorias')
+  title('Categorías')
 end entity categorias

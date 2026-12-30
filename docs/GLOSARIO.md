@@ -10,7 +10,8 @@ intacto. Este documento define cada palabra que agregan.
 - [Índice de palabras](#índice-de-palabras)
 - [Conceptos](#conceptos)
 - [Entidades](#entidades): [estructura](#estructura), [operaciones](#operaciones), [acceso](#acceso),
-  [listado](#listado), [columnas](#columnas), [auditoría y ganchos](#auditoría-y-ganchos)
+  [listado](#listado), [columnas](#columnas), [auditoría y ganchos](#auditoría-y-ganchos),
+  [páginas](#páginas)
 - [Consultas](#consultas)
 - [Tipos](#tipos)
 - [Qué se genera](#qué-se-genera)
@@ -48,6 +49,11 @@ intacto. Este documento define cada palabra que agregan.
 | [`before_create`](#before_create) | `hook` | Corre antes de insertar |
 | [`before_update`](#before_update) | `hook` | Corre antes de modificar |
 | [`before_delete`](#before_delete) | `hook` | Corre antes de borrar |
+| [`pages`](#pages) | entidad | Genera páginas HTML además de la API |
+| [`title`](#title) | páginas | Título de las páginas |
+| [`label`](#label) | páginas | Nombre visible de una columna |
+| [`columns`](#columns) | páginas | Columnas de la tabla, y su orden |
+| [`reference`](#reference) | páginas | Elige una clave foránea por su texto |
 | [`from`](#from) | consulta | Tabla que se consulta |
 | [`where`](#where) | consulta | Condición |
 | [`select`](#select) | consulta | Columnas que se traen |
@@ -67,6 +73,8 @@ intacto. Este documento define cada palabra que agregan.
 | **Fila** (`<tabla>_row_t`) | Tipo Fortran con un campo por columna. Un campo sin asignar es `NULL` |
 | **Clave** | La clave primaria: una columna entera o `uuid` cuyo valor genera la base |
 | **Gancho** | Procedimiento propio que el código generado llama en un momento fijo. Se escribe en un submódulo, así regenerar nunca lo toca |
+| **Marco** | El HTML que rodea a una página: cabecera, navegación y estilos. Uno para todas las entidades |
+| **Referencia** | Clave foránea que se muestra y se elige por el texto de la fila a la que apunta |
 | **Lambda** | `p => p%precio > 10`. `p` representa a la tabla y solo sirve para nombrar columnas |
 | **Cláusula** | Lo que sigue a una operación en su misma línea, separado por espacios: `list public page(20, 100)` |
 | **Marca de línea** | `# 12 "productos.f90f"` en el `.f90`. Hace que gfortran señale los errores en el archivo que escribiste |
@@ -242,7 +250,7 @@ end entity
 #### `filter`
 
 Columnas por las que se puede filtrar por igualdad: `?categoria_id=3&activo=true`. Varios filtros se suman (Y).
-Un valor de otro tipo responde 400.
+Un valor de otro tipo responde 400; uno vacío (`?activo=`) es como no filtrar.
 
 ```f90f
 entity productos
@@ -253,7 +261,7 @@ end entity
 ```
 
 Una columna oculta no se puede filtrar, porque probando valores se descubriría su contenido. Tampoco se admiten
-columnas llamadas `q`, `limit` u `offset`.
+columnas llamadas `q`, `limit`, `offset` o `aviso`.
 
 ```f90f error
 entity productos
@@ -459,6 +467,127 @@ entity productos
 end entity
 ```
 
+### Páginas
+
+Las páginas son HTML hecho en el servidor, sin JavaScript. Usan las mismas rutinas que la API para guardar y borrar,
+así que valen los mismos permisos, reglas, ganchos y auditoría.
+
+#### `pages`
+
+Ruta base de las páginas, distinta de `path`. Necesita `list`. Solo existen las páginas de las operaciones declaradas, y
+cada una exige el acceso de la suya:
+
+| Página | Operación |
+|---|---|
+| `<ruta>`: tabla, filtros, búsqueda y páginas | `list` |
+| `<ruta>/nuevo`: formulario de alta | `create` |
+| `<ruta>/{id}`: formulario de edición | `update` |
+| `<ruta>/{id}/borrar`: confirmación de borrado | `delete` |
+
+```f90f
+entity productos
+  path('/api/productos')
+  list permission('catalogo.ver')
+  create permission('catalogo.editar')
+  update permission('catalogo.editar')
+  delete permission('catalogo.editar')
+  pages('/productos')
+end entity
+```
+
+- Un campo vacío se guarda como `NULL`. Si la columna no admite nulos pide completarlo, salvo que tenga un `DEFAULT` y se esté
+  creando.
+- Si algo se rechaza, el formulario vuelve con el motivo y con lo que se había escrito.
+- Los formularios llevan el token CSRF de la sesión. Los enlaces a editar y borrar aparecen solo si el usuario puede usarlos.
+- Sin sesión, una página protegida responde 401 en JSON, igual que `/admin`; no redirige al login.
+- El marco por defecto usa el tema del framework, así que la app debe llamar a `use_assets`. Para poner el tuyo, llama a
+  `set_page_layout(mi_marco)` en `main`; vale para todas las entidades.
+
+```fortran
+function mi_marco(request, title, content) result(html)
+  type(request_t), intent(in) :: request
+  character(len=*), intent(in) :: title, content   ! title sin escapar; content ya es HTML
+  character(len=:), allocatable :: html
+  html = '<!doctype html><title>'//html_escape(title)//'</title><main>'//content//'</main>'
+end function mi_marco
+```
+
+```f90f error
+entity productos
+  path('/api/productos')
+  show public
+  pages('/productos')
+end entity
+```
+
+#### `title`
+
+Título de las páginas. Sin él, se usa el nombre de la tabla: `lista_precios` se lee "Lista precios".
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public
+  pages('/productos')
+  title('Catálogo')
+end entity
+```
+
+#### `label`
+
+Nombre visible de una columna en la tabla, los formularios y sus mensajes. Sin él, se usa el de la columna: `creado_en` se lee
+"Creado en". No cambia nada en la API.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public
+  pages('/productos')
+  label(precio, 'Precio de venta')
+end entity
+```
+
+#### `columns`
+
+Qué columnas lleva la tabla, y en qué orden. Sin declararlo van todas las visibles. No afecta a los formularios ni a la API.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public
+  pages('/productos')
+  columns(nombre, precio, stock)
+end entity
+```
+
+#### `reference`
+
+`reference(columna, texto)`: para una clave foránea, los formularios y el filtro muestran una lista con el texto de la otra tabla,
+y la tabla muestra ese texto en vez del número.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public
+  create public
+  pages('/productos')
+  reference(categoria_id, nombre)
+end entity
+```
+
+- La columna debe ser una clave foránea hacia una tabla de la app, y el texto, una columna de texto de ella.
+- Quien puede ver la página ve esos textos, aunque no tenga permiso sobre la otra tabla.
+- Con más de 500 filas en la otra tabla, el campo pasa a pedir el identificador.
+
+```f90f error
+entity productos
+  path('/api/productos')
+  list public
+  pages('/productos')
+  reference(precio, nombre)
+end entity
+```
+
 ## Consultas
 
 Una consulta es una asignación cuyo lado derecho empieza con `from(...)`. El destino es una variable `type(query_t)`,
@@ -626,6 +755,10 @@ sentencia   = "path" "(" texto ")"
             | "order_by" "(" columna [ "," sentido ] ")"
             | "hook" "(" gancho { "," gancho } ")"
             | "audit"
+            | ("pages" | "title") "(" texto ")"
+            | "label" "(" columna "," texto ")"
+            | "columns" "(" columna { "," columna } ")"
+            | "reference" "(" columna "," columna ")"
 operacion   = "list" | "show" | "create" | "update" | "delete"
 clausula    = "permission" "(" texto ")" | "authenticated" | "public" | "page" "(" entero "," entero ")"
 sentido     = "ascending" | "descending"
@@ -641,9 +774,10 @@ lambda      = nombre "=>" expresion
 
 ## Límites
 
-- Una entidad por tabla. No hay relaciones anidadas: `categoria_id` sale como número, no como objeto.
+- Una entidad por tabla. En la API no hay relaciones anidadas: `categoria_id` sale como número, no como objeto.
 - Los filtros son solo por igualdad. Para rangos u otras condiciones, escribe una ruta propia con una consulta.
 - `list` no informa el total de filas, solo si hay más.
+- En las páginas, un `timestamptz` se edita como texto: el control de fecha y hora de HTML no maneja zonas horarias.
 - Dos `PATCH` simultáneos a campos distintos conviven; al mismo campo, queda el último.
 - No hay claves compuestas ni de texto libre.
 - La tabla no puede llamarse como algo que el código generado usa (`request`, `row`, `error`...); `forge build` lo avisa.

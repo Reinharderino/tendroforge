@@ -20,6 +20,7 @@ module forge_schema
     character(len=:), allocatable :: sql_type
     !> text, uuid, date, timestamp, decimal, int, int64, real, logical; vacío si no se sabe representar.
     character(len=:), allocatable :: kind
+    character(len=:), allocatable :: reference  !< "tabla.columna" si es clave foránea; vacío si no
     integer :: max_length = 0  !< de varchar(n) y char(n); 0 es sin límite
     logical :: not_null = .false., has_default = .false., generated = .false., primary_key = .false.
   end type column_info_t
@@ -121,6 +122,7 @@ contains
       return
     end if
     call classify(column)
+    column%reference = ''
     do
       word = next_token(line, cursor)
       select case (word)
@@ -134,6 +136,7 @@ contains
           message = 'no se entiende "'//word//'"'
           return
         end if
+        column%reference = word(len('references(') + 1:len(word) - 1)
       end select
     end do
   end subroutine parse_column

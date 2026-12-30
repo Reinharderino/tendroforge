@@ -15,4 +15,7 @@ entity gadgets
   audit
   hook(validate, before_create)
   hook(before_update, before_delete)
+  pages('/ver/gadgets')
+  title('Gadgets & <más>')
+  label(name, 'Nombre <propio>')
 end entity

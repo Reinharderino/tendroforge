@@ -17,6 +17,7 @@ module tendroforge_entity
   private
   public :: read_object, read_field, read_filter, read_page, read_key, load_value, load_timestamp, set_value, json_add
   public :: like_pattern, respond_error
+  public :: count_characters, error_response, parse_integer, parse_real  ! para tendroforge_pages
 
   character(len=*), parameter :: DIGITS = '0123456789'
 
@@ -206,13 +207,20 @@ contains
 
   ! ---- Query string y ruta ----
 
+  !> Un formulario GET envía también los filtros en blanco: `?activo=` es lo mismo que no filtrar.
+  logical function has_filter(request, name)
+    type(request_t), intent(in) :: request
+    character(len=*), intent(in) :: name
+    has_filter = len(request%query%get(name)) > 0
+  end function has_filter
+
   subroutine read_filter_text(request, name, value, error)
     type(request_t), intent(in) :: request
     character(len=*), intent(in) :: name
     character(len=:), allocatable, intent(out) :: value
     type(error_t), allocatable, intent(inout) :: error
     if (allocated(error)) return
-    if (request%query%has(name)) value = request%query%get(name)
+    if (has_filter(request, name)) value = request%query%get(name)
   end subroutine read_filter_text
 
   subroutine read_filter_int64(request, name, value, error)
@@ -224,7 +232,7 @@ contains
     logical :: ok
 
     if (allocated(error)) return
-    if (.not. request%query%has(name)) return
+    if (.not. has_filter(request, name)) return
     call parse_integer(request%query%get(name), number, ok)
     if (ok) then
       value = number
@@ -254,23 +262,17 @@ contains
     character(len=*), intent(in) :: name
     real(real64), allocatable, intent(out) :: value
     type(error_t), allocatable, intent(inout) :: error
-    character(len=:), allocatable :: text
     real(real64) :: number
-    integer :: status
+    logical :: ok
 
     if (allocated(error)) return
-    if (.not. request%query%has(name)) return
-    text = request%query%get(name)
-    status = 1
-    ! `read` acepta formas como "2*3" o "1,2": antes se exige un solo número.
-    if (scan(text, DIGITS) > 0 .and. verify(text, DIGITS//'+-.eE') == 0) read (text, *, iostat=status) number
-    if (status == 0) then
-      if (ieee_is_finite(number)) then
-        value = number
-        return
-      end if
+    if (.not. has_filter(request, name)) return
+    call parse_real(request%query%get(name), number, ok)
+    if (ok) then
+      value = number
+    else
+      call bad_query(name, 'un número', error)
     end if
-    call bad_query(name, 'un número', error)
   end subroutine read_filter_real
 
   subroutine read_filter_logical(request, name, value, error)
@@ -280,7 +282,7 @@ contains
     type(error_t), allocatable, intent(inout) :: error
 
     if (allocated(error)) return
-    if (.not. request%query%has(name)) return
+    if (.not. has_filter(request, name)) return
     select case (request%query%get(name))
     case ('true'); value = .true.
     case ('false'); value = .false.
@@ -390,6 +392,20 @@ contains
     read (text, *, iostat=status) number
     ok = status == 0
   end subroutine parse_integer
+
+  subroutine parse_real(text, number, ok)
+    character(len=*), intent(in) :: text
+    real(real64), intent(out) :: number
+    logical, intent(out) :: ok
+    integer :: status
+    number = 0
+    ! `read` acepta formas como "2*3" o "1,2": antes se exige un solo número.
+    ok = scan(text, DIGITS) > 0 .and. verify(text, DIGITS//'+-.eE') == 0
+    if (.not. ok) return
+    read (text, *, iostat=status) number
+    ok = status == 0
+    if (ok) ok = ieee_is_finite(number)
+  end subroutine parse_real
 
   subroutine bad_query(name, expected, error)
     character(len=*), intent(in) :: name, expected
@@ -595,34 +611,50 @@ contains
 
   ! ---- Errores ----
 
-  !> Traduce un error a su respuesta. Los de la base van al log y al cliente solo le llega una frase
-  !> neutra; los de reglas propias (cualquier otro código) responden 422 con su mensaje.
+  !> Traduce un error a su estado y a lo que se le puede decir al cliente. Los de la base van al log y al
+  !> cliente solo le llega una frase neutra; los de reglas propias (cualquier otro código) son 422 con su
+  !> mensaje.
+  subroutine error_response(request, error, status, message)
+    type(request_t), intent(in) :: request
+    type(error_t), intent(in) :: error
+    integer, intent(out) :: status
+    character(len=:), allocatable, intent(out) :: message
+
+    status = 422
+    message = error%message
+    select case (error%code)
+    case ('entity.not_found'); status = 404
+    case ('entity.invalid_query', 'json.invalid', 'json.too_deep'); status = 400
+    case ('entity.forbidden'); status = 403
+    case ('json.content_type'); status = 415
+    case ('db.unique_violation')
+      status = 409
+      message = 'Ya existe un registro con esos datos'
+    case ('db.foreign_key_violation')
+      status = 409
+      message = 'El registro referido no existe, o este registro está en uso'
+    case ('db.not_null_violation', 'db.check_violation', 'db.invalid_value', 'db.invalid_parameter')
+      message = 'Algún valor no es válido'
+    case ('db.unavailable', 'db.timeout', 'db.not_configured', 'db.serialization_failure', 'db.deadlock')
+      call log_error('request '//request%id//' '//error%code//': '//error%message)
+      status = 503
+      message = 'No se pudo completar la operación; inténtalo de nuevo'
+    case default
+      if (index(error%code, 'db.') /= 1) return
+      call log_error('request '//request%id//' '//error%code//': '//error%message)
+      status = 500
+      message = 'Error interno'
+    end select
+  end subroutine error_response
+
   subroutine respond_error(request, response, error)
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response
     type(error_t), intent(in) :: error
-
-    select case (error%code)
-    case ('entity.not_found'); call response%problem(404, error%message)
-    case ('entity.invalid_query', 'json.invalid', 'json.too_deep'); call response%problem(400, error%message)
-    case ('entity.forbidden'); call response%problem(403, error%message)
-    case ('json.content_type'); call response%problem(415, error%message)
-    case ('db.unique_violation'); call response%problem(409, 'Ya existe un registro con esos datos')
-    case ('db.foreign_key_violation')
-      call response%problem(409, 'El registro referido no existe, o este registro está en uso')
-    case ('db.not_null_violation', 'db.check_violation', 'db.invalid_value', 'db.invalid_parameter')
-      call response%problem(422, 'Algún valor no es válido')
-    case ('db.unavailable', 'db.timeout', 'db.not_configured', 'db.serialization_failure', 'db.deadlock')
-      call log_error('request '//request%id//' '//error%code//': '//error%message)
-      call response%problem(503, 'No se pudo completar la operación; inténtalo de nuevo')
-    case default
-      if (index(error%code, 'db.') == 1) then
-        call log_error('request '//request%id//' '//error%code//': '//error%message)
-        call response%problem(500, 'Error interno')
-      else
-        call response%problem(422, error%message)
-      end if
-    end select
+    character(len=:), allocatable :: message
+    integer :: status
+    call error_response(request, error, status, message)
+    call response%problem(status, message)
   end subroutine respond_error
 
 end module tendroforge_entity

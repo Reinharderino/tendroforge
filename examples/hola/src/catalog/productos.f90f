@@ -1,4 +1,4 @@
-!> CRUD de productos. Las reglas propias están en productos_rules.f90.
+!> CRUD de productos: API y páginas. Las reglas propias están en productos_rules.f90.
 entity productos
   path('/api/productos')
   list permission('catalogo.ver') page(20, 100)
@@ -16,4 +16,10 @@ entity productos
 
   audit
   hook(validate, before_create)
+
+  pages('/productos')
+  columns(nombre, categoria_id, precio, stock, activo)
+  reference(categoria_id, nombre)
+  label(descripcion, 'Descripción')
+  label(categoria_id, 'Categoría')
 end entity productos
