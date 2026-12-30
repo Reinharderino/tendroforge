@@ -12,7 +12,7 @@ module tendroforge_entity
   use tendroforge_json, only: json_t
   use tendroforge_log, only: log_error
   use tendroforge_query, only: changes_t, column_t
-  use tendroforge_text, only: json_string, to_text
+  use tendroforge_text, only: json_string, real_text, to_text
   implicit none
   private
   public :: read_object, read_field, read_filter, read_page, read_key, load_value, load_timestamp, set_value, json_add
@@ -586,17 +586,16 @@ contains
     end if
   end subroutine add_int
 
-  !> 17 cifras significativas: se lee de vuelta el mismo número. JSON no tiene NaN ni infinito: van null.
+  !> JSON no tiene NaN ni infinito: van null.
   subroutine add_real(members, name, value)
     character(len=:), allocatable, intent(inout) :: members
     character(len=*), intent(in) :: name
     real(real64), allocatable, intent(in) :: value
-    character(len=32) :: buffer
-    buffer = 'null'
-    if (allocated(value)) then
-      if (ieee_is_finite(value)) write (buffer, '(es24.16e3)') value
-    end if
-    call add_member(members, name, trim(adjustl(buffer)))
+    character(len=:), allocatable :: literal
+    literal = ''
+    if (allocated(value)) literal = real_text(value)
+    if (len(literal) == 0) literal = 'null'
+    call add_member(members, name, literal)
   end subroutine add_real
 
   subroutine add_logical(members, name, value)
@@ -627,6 +626,9 @@ contains
     case ('entity.invalid_query', 'json.invalid', 'json.too_deep'); status = 400
     case ('entity.forbidden'); status = 403
     case ('json.content_type'); status = 415
+    case ('auth.invalid_credentials'); status = 401
+    case ('auth.throttled'); status = 429
+    case ('auth.email_taken'); status = 409
     case ('db.unique_violation')
       status = 409
       message = 'Ya existe un registro con esos datos'

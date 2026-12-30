@@ -2,6 +2,8 @@
 !> entradas, y cada bloque ```f90f se traduce (o falla, si es ```f90f error).
 program test_glossary
   use forge_entity, only: ENTITY_WORDS
+  use forge_flow, only: FLOW_WORDS
+  use forge_json_type, only: JSON_WORDS
   use forge_query, only: QUERY_METHODS
   use forge_schema, only: parse_schema, schema_t
   use forge_text, only: NL, next_line, number_text
@@ -17,7 +19,7 @@ program test_glossary
 contains
 
   subroutine run()
-    character(len=*), parameter :: WORDS = ENTITY_WORDS//' '//QUERY_METHODS
+    character(len=*), parameter :: WORDS = ENTITY_WORDS//' '//QUERY_METHODS//' '//JSON_WORDS//' '//FLOW_WORDS
     character(len=:), allocatable :: text, snapshot, error, word
     type(schema_t) :: schema
     integer :: start, finish

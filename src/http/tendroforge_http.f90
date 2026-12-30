@@ -2,7 +2,7 @@
 module tendroforge_http
   use, intrinsic :: iso_fortran_env, only: int64
   use tendroforge_error, only: error_t, fail
-  use tendroforge_json, only: json_t, json_parse
+  use tendroforge_json, only: json_object_t, json_parse, json_t, to_json
   use tendroforge_pairs, only: pair_list_t
   use tendroforge_text, only: json_string, to_lower, to_text
   use tendroforge_url, only: parse_form
@@ -34,7 +34,10 @@ module tendroforge_http
     procedure :: param => request_param
     procedure :: cookie => request_cookie
     procedure :: read_form
-    procedure :: read_json
+    !> A un `type, json`, o a un json_t para leer campos sueltos.
+    generic :: read_json => read_json_tree, read_json_object
+    procedure, private :: read_json_tree
+    procedure, private :: read_json_object
     procedure, private :: media_type
   end type request_t
 
@@ -46,7 +49,11 @@ module tendroforge_http
   contains
     procedure :: text
     procedure :: html
-    procedure :: json
+    !> Un `type, json`, una lista de ellos, o un texto que ya sea JSON.
+    generic :: json => json_text, json_object, json_list
+    procedure, private :: json_text
+    procedure, private :: json_object
+    procedure, private :: json_list
     procedure :: bytes
     procedure :: problem
     procedure :: add_header => response_add_header
@@ -142,19 +149,31 @@ contains
 
   !> Lee un cuerpo JSON. `error` vuelve con `json.content_type` (responde 415) o con `json.invalid` o
   !> `json.too_deep` (responde 400).
-  subroutine read_json(self, doc, error)
+  subroutine read_json_tree(self, doc, error)
     class(request_t), intent(in) :: self
     type(json_t), intent(out) :: doc
     type(error_t), allocatable, intent(out) :: error
+    call check_json_type(self, error)
+    if (.not. allocated(error)) call json_parse(self%body, doc, error)
+  end subroutine read_json_tree
+
+  subroutine read_json_object(self, object, error)
+    class(request_t), intent(in) :: self
+    class(json_object_t), intent(inout) :: object
+    type(error_t), allocatable, intent(out) :: error
+    call check_json_type(self, error)
+    if (.not. allocated(error)) call json_parse(self%body, object, error)
+  end subroutine read_json_object
+
+  subroutine check_json_type(request, error)
+    class(request_t), intent(in) :: request
+    type(error_t), allocatable, intent(out) :: error
     character(len=:), allocatable :: content_type
 
-    content_type = self%media_type()
-    if (content_type /= JSON_TYPE .or. len(content_type) /= len(JSON_TYPE)) then
-      call fail(error, 'json.content_type', 'Se esperaba Content-Type: application/json')
-      return
-    end if
-    call json_parse(self%body, doc, error)
-  end subroutine read_json
+    content_type = request%media_type()
+    if (content_type == JSON_TYPE .and. len(content_type) == len(JSON_TYPE)) return
+    call fail(error, 'json.content_type', 'Se esperaba Content-Type: application/json')
+  end subroutine check_json_type
 
   !> Tipo de contenido sin parámetros (`; charset=...`), en minúsculas.
   function media_type(self) result(content_type)
@@ -194,12 +213,26 @@ contains
   end subroutine html
 
   !> `body` ya debe ser JSON; usa `json_string` para los textos.
-  subroutine json(self, body, status)
+  subroutine json_text(self, body, status)
     class(response_t), intent(inout) :: self
     character(len=*), intent(in) :: body
     integer, intent(in), optional :: status
     call self%write_body('application/json', body, status)
-  end subroutine json
+  end subroutine json_text
+
+  subroutine json_object(self, object, status)
+    class(response_t), intent(inout) :: self
+    class(json_object_t), intent(in) :: object
+    integer, intent(in), optional :: status
+    call self%write_body('application/json', to_json(object), status)
+  end subroutine json_object
+
+  subroutine json_list(self, objects, status)
+    class(response_t), intent(inout) :: self
+    class(json_object_t), intent(in) :: objects(:)
+    integer, intent(in), optional :: status
+    call self%write_body('application/json', to_json(objects), status)
+  end subroutine json_list
 
   !> Cualquier contenido con su tipo, también binario (una fuente, una imagen).
   subroutine bytes(self, content_type, body, status)

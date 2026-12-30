@@ -1,17 +1,21 @@
-!> Traduce un archivo .f90f a Fortran. Todo pasa intacto salvo dos extensiones:
+!> Traduce un archivo .f90f a Fortran. Todo pasa intacto salvo las extensiones, una por módulo:
 !>
-!> - las consultas, `q = from(tabla)%where(p => ...)` (forge_query);
-!> - los bloques `entity tabla ... end entity`, que se convierten en un módulo completo a partir de
-!>   `schema.snapshot` (forge_entity).
+!> - `entity tabla ... end entity`, que se convierte en un módulo completo (forge_entity);
+!> - `q = from(tabla)%where(p => ...)` (forge_query);
+!> - `type, json :: nombre` (forge_json_type);
+!> - `handler`, `try call` y `x = request%json()` (forge_flow).
 !>
 !> El significado de cada palabra está en docs/GLOSARIO.md.
 !>
 !> En un .f90f, `from` está reservado: `a = from(b)` siempre es una consulta.
 module forge_transpile
   use forge_entity, only: is_entity, translate_entity
+  use forge_flow, only: close_handler, context_t, is_handler, is_json_read, is_try, open_handler, track_context, &
+                        translate_json_read, translate_try
+  use forge_json_type, only: has_json_type, is_json_type, translate_json_type
   use forge_query, only: is_query, translate_query
   use forge_schema, only: schema_t
-  use forge_text, only: NL, count_lines, next_statement, number_text
+  use forge_text, only: NL, count_lines, next_statement, next_word, number_text, skip_spaces
   implicit none
   private
   public :: transpile_text
@@ -29,20 +33,30 @@ contains
     character(len=*), intent(in), optional :: header_name
     type(schema_t), intent(in), optional :: schema
     logical, intent(in), optional :: markers
-    character(len=:), allocatable :: source_name, target_name, code, raw, indent, lhs, rest, generated, message
+    character(len=:), allocatable :: source_name, target_name, code, raw, indent, lhs, rest, generated, message, procedures, &
+                                     pending
+    type(context_t) :: context
     integer :: position, line_number, first_line, error_line
-    logical :: marked
+    logical :: marked, json_types, in_module, in_type
 
     marked = .false.
     if (present(markers)) marked = markers
-    source_name = name
-    if (present(header_name)) source_name = header_name
+    if (present(header_name)) then
+      allocate (source_name, source=header_name)  ! con `=`, gfortran cree que podría estar sin asignar
+    else
+      allocate (source_name, source=name)
+    end if
     target_name = source_name(:len(source_name) - 1)  ! .f90f -> .f90
     output = '! GENERADO por forge build desde '//source_name//'. No editar: cambia el .f90f.'//NL
     error = ''
     position = 1
     line_number = 0
     if (marked) output = output//marker(1, source_name)
+    call context%reset()
+    json_types = has_json_type(input)
+    pending = ''         ! procedimientos de los type json, a la espera del contains del módulo
+    in_module = .false.  ! en la parte de declaraciones de un módulo
+    in_type = .false.    ! su contains no es el del módulo
     do while (position <= len(input))
       first_line = line_number + 1
       call next_statement(input, position, line_number, raw, code, indent)
@@ -58,22 +72,127 @@ contains
           error = name//':'//number_text(error_line)//': '//message
           return
         end if
-        ! Este código no existe en el .f90f: sus errores deben señalar el .f90.
-        if (marked) output = output//marker(count_lines(output) + 2, target_name)
-        output = output//generated
-        if (marked) output = output//marker(line_number + 1, source_name)
-      else if (is_query(code, lhs, rest)) then
-        call translate_query(rest, lhs, indent, generated, message)
-        if (len(message) > 0) then
-          error = name//':'//number_text(first_line)//': '//message
+        call add_generated()
+      else if (is_json_type(code)) then
+        if (.not. in_module) then
+          error = name//':'//number_text(first_line)//': un type json va en la parte de declaraciones de un módulo'
           return
         end if
+        call translate_json_type(input, position, line_number, code, indent, generated, procedures, message, error_line)
+        if (len(message) > 0) then
+          error = name//':'//number_text(error_line)//': '//message
+          return
+        end if
+        pending = pending//procedures
+        call add_generated()
+      else if (is_query(code, lhs, rest)) then
+        call translate_query(rest, lhs, indent, generated, message)
+        if (fails()) return
         output = output//generated
         if (marked) output = output//marker(line_number + 1, source_name)
+      else if (is_handler(code)) then
+        call open_handler(code, indent, first_line, context, generated, message)
+        if (fails()) return
+        call add_generated()
+      else if (close_handler(code, indent, context, generated, message)) then
+        if (fails()) return
+        call add_generated()
+      else if (is_try(code)) then
+        call translate_try(code, indent, context, generated, message)
+        if (fails()) return
+        call add_at_source()
+      else if (is_json_read(code, context)) then
+        call translate_json_read(code, indent, context, generated, message)
+        if (fails()) return
+        call add_at_source()
       else
-        output = output//raw
+        call track_context(code, context)
+        call follow_module()
       end if
     end do
+    if (len(context%handler) > 0) then
+      error = name//':'//number_text(context%handler_line)//': falta end handler '//context%handler
+    else if (len(pending) > 0) then
+      error = name//':'//number_text(line_number)//': el módulo debe cerrarse con end module'
+    end if
+
+  contains
+
+    logical function fails()
+      fails = len(message) > 0
+      if (fails) error = name//':'//number_text(first_line)//': '//message
+    end function fails
+
+    !> Código que no existe en el .f90f: sus errores deben señalar el .f90.
+    subroutine add_generated()
+      if (marked) output = output//marker(count_lines(output) + 2, target_name)
+      output = output//generated
+      if (marked) output = output//marker(line_number + 1, source_name)
+    end subroutine add_generated
+
+    !> Todas las líneas de una sentencia traducida señalan a la original.
+    subroutine add_at_source()
+      integer :: start, finish
+      if (.not. marked) then
+        output = output//generated
+        return
+      end if
+      start = 1
+      do while (start <= len(generated))
+        finish = start + index(generated(start:), NL) - 1
+        if (index(generated(start:finish), 'call ') > 0) output = output//marker(first_line, source_name)
+        output = output//generated(start:finish)
+        start = finish + 1
+      end do
+      output = output//marker(line_number + 1, source_name)
+    end subroutine add_at_source
+
+    !> Copia una sentencia corriente, y coloca lo que los type json necesitan en su módulo.
+    subroutine follow_module()
+      character(len=:), allocatable :: first, second
+      integer :: cursor
+
+      cursor = 1
+      first = next_word(code, cursor)
+      second = ''
+      if (first == 'end' .or. first == 'module') second = next_word(code, cursor)
+      if (first == 'end' .and. (second == 'module' .or. second == 'submodule')) first = 'endmodule'
+
+      if (first == 'endmodule' .or. first == 'endsubmodule') then
+        if (len(pending) > 0) then
+          generated = 'contains'//NL//pending
+          pending = ''
+          call add_generated()
+        end if
+        in_module = .false.
+        output = output//raw
+      else if (first == 'contains' .and. in_module .and. .not. in_type) then
+        in_module = .false.
+        output = output//raw
+        if (len(pending) > 0) then
+          generated = pending
+          pending = ''
+          call add_generated()
+        end if
+      else
+        output = output//raw
+        if (first == 'submodule' .or. (first == 'module' .and. len(second) > 0 .and. second /= 'procedure' .and. &
+            second /= 'subroutine' .and. second /= 'function' .and. second /= 'pure' .and. second /= 'recursive')) then
+          in_module = .true.
+          in_type = .false.
+          if (json_types) then
+            generated = '  use tendroforge, only: json_object_t, json_t, json_writer_t, error_t, to_text'//NL
+            call add_generated()
+          end if
+        else if (first == 'type') then
+          call skip_spaces(code, cursor)
+          if (cursor <= len(code)) in_type = in_type .or. code(cursor:cursor) /= '('
+        else if (first == 'endtype' .or. (first == 'end' .and. second == 'type')) then
+          in_type = .false.
+        end if
+      end if
+    end subroutine follow_module
+
   end subroutine transpile_text
 
   function marker(line, file) result(text)

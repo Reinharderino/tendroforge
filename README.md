@@ -91,37 +91,47 @@ Un valor inválido impide arrancar. Los nombres no llevan prefijo, igual que las
 libpq (`PGHOST`, `PGPASSWORD`...). La contraseña conviene darla en `PGPASSWORD` desde un secreto, no
 en la URL.
 
-### JSON
+### Handlers y JSON
+
+En un archivo `.f90f`:
 
 ```fortran
-subroutine crear(request, response)
-  type(request_t), intent(in) :: request
-  type(response_t), intent(inout) :: response
-  type(json_t) :: body
-  type(error_t), allocatable :: error
+type, json :: item_t
   character(len=:), allocatable :: nombre
-  integer :: cantidad
+  integer :: cantidad = 1
+end type item_t
 
-  call request%read_json(body, error)                              ! exige application/json
-  if (.not. allocated(error)) call body%get_text('/nombre', nombre, error)
-  if (.not. allocated(error)) call body%get_int('/items/0/cantidad', cantidad, error)
-  if (allocated(error)) then
-    select case (error%code)
-    case ('json.content_type'); call response%problem(415, error%message)
-    case ('json.invalid', 'json.too_deep'); call response%problem(400, error%message)
-    case default; call response%problem(422, error%message)      ! json.missing, json.wrong_type
-    end select
-    return
-  end if
-  ...
-end subroutine crear
+type, json :: pedido_t
+  character(len=:), allocatable :: cliente
+  character(len=:), allocatable, optional :: nota     ! puede faltar
+  type(item_t), allocatable :: items(:)
+end type pedido_t
+
+...
+
+handler crear
+  type(pedido_t) :: pedido
+
+  pedido = request%json()             ! si viene mal, responde 415, 400 o 422 y termina
+  try call guardar(pedido)            ! si falla, responde el error y termina
+  call response%json(pedido, 201)
+end handler crear
 ```
 
-Los campos se piden con JSON Pointer (RFC 6901): `/a/0/b`, con `~1` para `/` y `~0` para `~` dentro de
-una clave. También están `get_int64`, `get_real`, `get_logical`, `has`, `is_null`, `count` y `type_of`.
-El parser es estricto: rechaza comas finales, comentarios, `NaN`, ceros a la izquierda, contenido
-después del documento, UTF-8 inválido, `\u0000` y claves duplicadas, y no anida más de 64 niveles. Para
-escribir JSON, `json_string` escapa los textos.
+`forge build` escribe la conversión de cada campo y la revisión de cada error. Los mensajes dicen el lugar: `Falta el campo
+"/items/1/nombre"`. También hay `json_parse(texto, pedido, error)` y `to_json(pedido)`. Todas las reglas están en el
+[glosario](docs/GLOSARIO.md#json).
+
+Para leer campos sueltos sin declarar un tipo, `request%read_json(doc)` con `type(json_t) :: doc`, y JSON Pointer (RFC 6901):
+
+```fortran
+try call request%read_json(doc)
+try call doc%get_int('/items/0/cantidad', cantidad)
+```
+
+En la ruta, `~1` es `/` y `~0` es `~`. También están `get_text`, `get_int64`, `get_real`, `get_logical`, `has`, `is_null`, `count` y
+`type_of`. El parser es estricto: rechaza comas finales, comentarios, `NaN`, ceros a la izquierda, contenido después del
+documento, UTF-8 inválido, `\u0000` y claves duplicadas, y no anida más de 64 niveles.
 
 ### Usuarios y sesiones
 
@@ -256,23 +266,20 @@ locales, y abriría la API a cualquiera que los use.
 ```fortran
 call use_database(app, config)   ! en main, solo actúa si DATABASE_URL está definida
 
-subroutine buscar(request, response)
-  type(request_t), intent(in) :: request
-  type(response_t), intent(inout) :: response
+handler buscar
   type(sql_params_t) :: params
   type(result_t) :: result
-  type(error_t), allocatable :: error
+  type(producto_t) :: producto        ! un type, json
 
   call params%add(request%param('id'))
-  call db_query('select nombre, precio from productos where id = $1', params, result, error)
-  if (allocated(error)) then
-    call response%problem(503, 'No se pudo consultar')   ! error%message va al log, no al cliente
-  else if (result%rows() == 0) then
+  try call db_query('select nombre from productos where id = $1', params, result)
+  if (result%rows() == 0) then
     call response%problem(404, 'No existe')
-  else
-    call response%json('{"nombre":'//json_string(result%as_text(1, 'nombre'))//'}')
+    return
   end if
-end subroutine buscar
+  producto%nombre = result%as_text(1, 'nombre')
+  call response%json(producto)
+end handler buscar
 ```
 
 - Los valores van en `sql_params_t`, nunca concatenados en el SQL.

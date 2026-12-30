@@ -22,7 +22,7 @@ module tendroforge
   use tendroforge_error, only: error_t, fail
   use tendroforge_health, only: add_readiness_check, register_health
   use tendroforge_http, only: request_t, response_t
-  use tendroforge_json, only: json_parse, json_t
+  use tendroforge_json, only: json_object_t, json_parse, json_t, json_writer_t, to_json
   use tendroforge_log, only: log_error, log_info
   use tendroforge_oidc, only: use_oidc
   use tendroforge_pages, only: action_notice, cell, entity_error_page, entity_form, entity_page, filter_field, &
@@ -34,7 +34,7 @@ module tendroforge
                                operator(<), operator(<=), operator(>), operator(>=), operator(.and.), &
                                operator(.or.), operator(.not.)
   use tendroforge_server, only: run_server
-  use tendroforge_text, only: html_escape, json_string, to_text
+  use tendroforge_text, only: html_escape, json_string, string_t, to_text
   implicit none
   public
 end module tendroforge

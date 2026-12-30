@@ -4,7 +4,6 @@
 !> Un formulario se dibuja siempre desde una lista de textos (`values`): sale de la fila al editar, y de
 !> lo que escribió el usuario cuando hay un error, para que no pierda su trabajo.
 module tendroforge_pages
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use, intrinsic :: iso_fortran_env, only: int64, real64
   use tendroforge_auth, only: csrf_token
   use tendroforge_database, only: result_t
@@ -13,7 +12,7 @@ module tendroforge_pages
   use tendroforge_http, only: request_t, response_t
   use tendroforge_pairs, only: pair_list_t
   use tendroforge_query, only: column_t, query_t, table_t, db_fetch
-  use tendroforge_text, only: html_escape, to_text
+  use tendroforge_text, only: html_escape, real_text, to_text
   use tendroforge_url, only: percent_encode
   implicit none
   private
@@ -481,35 +480,6 @@ contains
     write (buffer, '(i0)') value
     text = trim(buffer)
   end function int64_text
-
-  !> La forma decimal más corta que se lee como el mismo número: 0.1 y no 0.10000000000000001.
-  function real_text(value) result(text)
-    real(real64), intent(in) :: value
-    character(len=:), allocatable :: text
-    character(len=40) :: buffer, layout_text
-    real(real64) :: again
-    integer :: digits, exponent_at, power, status
-
-    text = ''
-    if (.not. ieee_is_finite(value)) return
-    do digits = 0, 16
-      write (layout_text, '(a,i0,a)') '(es40.', digits, 'e3)'
-      write (buffer, layout_text) value
-      read (buffer, *, iostat=status) again
-      if (status == 0 .and. .not. (again < value .or. again > value)) exit
-    end do
-    text = trim(adjustl(buffer))
-    ! es: "1.5E+000". Con exponentes chicos, mejor en notación corriente.
-    exponent_at = index(text, 'E')
-    read (text(exponent_at + 1:), *, iostat=status) power
-    if (status /= 0 .or. power < -5 .or. power > 15) return
-    write (layout_text, '(a,i0,a)') '(f40.', max(min(digits, 16) - power, 0), ')'
-    write (buffer, layout_text) value
-    text = trim(adjustl(buffer))
-    if (text(len(text):) == '.') text = text(:len(text) - 1)
-    if (text(1:1) == '.') text = '0'//text
-    if (index(text, '-.') == 1) text = '-0'//text(2:)
-  end function real_text
 
   ! ---- Celdas ----
 

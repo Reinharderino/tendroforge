@@ -58,6 +58,10 @@ más que el JSON original. Las claves duplicadas se detectan al cerrar cada obje
 (merge sort, n log n): compararlas todas contra todas sería cuadrático, y 1 MB alcanza para unas 170 mil
 claves. El acceso es con JSON Pointer.
 
+Los `type, json` extienden `json_object_t`: `forge build` escribe su `from_json` y su `write_json`, porque Fortran no puede
+recorrer los campos de un tipo en ejecución. Bajan por nodos del árbol y no por punteros: con punteros, leer una lista de n
+elementos costaría n². `json_writer_t` crece al doble por la misma razón.
+
 ## Sesiones
 
 `use_sessions` registra un middleware que, en cada petición, busca la sesión por el SHA-256 del token
@@ -129,6 +133,9 @@ src/greetings/
   desde la etapa 2, una conexión a PostgreSQL por worker.
 - **Errores como valores.** `error_t` asignado significa fallo. Los errores de programación (rutas
   duplicadas, índices fuera de rango) abortan el proceso.
+- **`try` y `request%json()` en vez de excepciones.** Se traducen a la llamada, la revisión y el `return`, a la vista en el
+  `.f90`. El error no se puede olvidar: si no hay dónde informarlo, `forge build` lo rechaza. La alternativa, una asignación
+  definida, lo habría perdido.
 - **Comprobación de arreglos en producción.** Se prefiere reiniciar a leer memoria ajena.
 - **Imagen Ubuntu 24.04.** Misma versión de compilador y librerías que la CI.
 - **Todo en Fortran.** El framework, sus herramientas (`forge`) y sus pruebas, incluidas las de punta a
@@ -166,7 +173,8 @@ snapshot + .f90f ──forge build──> .f90              (commiteado; la CI c
 ```
 
 Piezas de `tools/forge`, de adentro hacia afuera: `forge_text` (sentencias, listas, corte de líneas),
-`forge_schema` (lee el snapshot), `forge_query` (consultas), `forge_entity` (lee y comprueba un bloque `entity`),
+`forge_schema` (lee el snapshot), `forge_query` (consultas), `forge_json_type` (`type, json`), `forge_flow` (`handler`, `try` y
+`request%json()`), `forge_entity` (lee y comprueba un bloque `entity`),
 `forge_entity_code` (escribe su módulo) y `forge_transpile` (recorre el archivo). Ninguna conoce PostgreSQL ni el framework. `forge_schema_export` es la
 excepción: usa `tendroforge` para aplicar las migraciones con el mismo motor que la app.
 

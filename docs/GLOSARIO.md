@@ -1,14 +1,16 @@
 # Glosario del lenguaje `.f90f`
 
-Un archivo `.f90f` es Fortran con dos extensiones: **consultas** (`from(...)%where(...)`) y **entidades**
-(`entity ... end entity`). `forge build` las traduce a Fortran antes de compilar; el resto del archivo pasa
-intacto. Este documento define cada palabra que agregan.
+Un archivo `.f90f` es Fortran con cuatro extensiones: **handlers** (`handler`, `try`), **tipos JSON** (`type, json`),
+**consultas** (`from(...)%where(...)`) y **entidades** (`entity ... end entity`). `forge build` las traduce a Fortran
+antes de compilar; el resto del archivo pasa intacto. Este documento define cada palabra que agregan.
 
 > Las pruebas de `forge` comprueban este archivo: cada palabra del lenguaje debe tener su entrada, no
 > puede haber entradas de palabras que no existen, y todos los ejemplos `f90f` se traducen de verdad.
 
 - [Índice de palabras](#índice-de-palabras)
 - [Conceptos](#conceptos)
+- [Handlers y errores](#handlers-y-errores)
+- [JSON](#json)
 - [Entidades](#entidades): [estructura](#estructura), [operaciones](#operaciones), [acceso](#acceso),
   [listado](#listado), [columnas](#columnas), [auditoría y ganchos](#auditoría-y-ganchos),
   [páginas](#páginas)
@@ -25,6 +27,10 @@ intacto. Este documento define cada palabra que agregan.
 
 | Palabra | Dónde | En una línea |
 |---|---|---|
+| [`handler`](#handler) | módulo | Una subrutina que atiende una petición |
+| [`try`](#try) | procedimiento | Llama, y si falla responde o propaga el error |
+| [`json`](#json) | `type` y petición | Convierte entre JSON y un tipo |
+| [`optional`](#optional) | campo de `type, json` | El campo puede faltar |
 | [`entity`](#entity) | archivo | Abre el bloque que expone una tabla |
 | [`path`](#path) | entidad | Ruta base de la API |
 | [`list`](#list) | entidad | `GET` de varias filas, por páginas |
@@ -75,9 +81,147 @@ intacto. Este documento define cada palabra que agregan.
 | **Gancho** | Procedimiento propio que el código generado llama en un momento fijo. Se escribe en un submódulo, así regenerar nunca lo toca |
 | **Marco** | El HTML que rodea a una página: cabecera, navegación y estilos. Uno para todas las entidades |
 | **Referencia** | Clave foránea que se muestra y se elige por el texto de la fila a la que apunta |
+| **Propagar** | Devolver a quien llamó el error que dio una llamada, y terminar ahí |
 | **Lambda** | `p => p%precio > 10`. `p` representa a la tabla y solo sirve para nombrar columnas |
 | **Cláusula** | Lo que sigue a una operación en su misma línea, separado por espacios: `list public page(20, 100)` |
 | **Marca de línea** | `# 12 "productos.f90f"` en el `.f90`. Hace que gfortran señale los errores en el archivo que escribiste |
+
+## Handlers y errores
+
+Fortran no tiene excepciones: los procedimientos devuelven el fallo en un argumento `error`. Estas dos palabras evitan
+escribir a mano la revisión de cada uno.
+
+#### `handler`
+
+Una subrutina que atiende una petición. `request` y `response` ya están declarados.
+
+```f90f
+handler mostrar_saludo
+  call response%text('Hola, '//request%param('nombre'))
+end handler mostrar_saludo
+```
+
+Equivale a `subroutine mostrar_saludo(request, response)`, y se registra igual: `call app%get('/hola/{nombre}', mostrar_saludo)`.
+Dentro no se escriben `use` ni `implicit none`: van al comienzo del módulo.
+
+#### `try`
+
+`try call x(...)` hace la llamada y, si falla, termina el procedimiento:
+
+- **En un handler**, responde el error. El estado sale de su código, según [esta tabla](#la-api-que-resulta).
+- **En un procedimiento con un argumento `type(error_t), allocatable, intent(out)`**, lo propaga.
+
+```f90f
+handler crear
+  type(pedido_t) :: pedido
+  pedido = request%json()
+  try call guardar(pedido)
+  call response%json(pedido, 201)
+end handler crear
+```
+
+```f90f
+subroutine guardar(pedido, error)
+  type(pedido_t), intent(in) :: pedido
+  type(error_t), allocatable, intent(out) :: error
+  try call revisar(pedido)
+  try call insertar(pedido)
+end subroutine guardar
+```
+
+- El procedimiento llamado debe tener un argumento que se llame `error`. `try` lo agrega: no lo escribas.
+- Funciona también en una `subroutine` escrita a mano que reciba un `request_t` y un `response_t`, como un middleware.
+- No va en la misma línea que un `if`. Usa `if (...) then`.
+- Para tratar un error de otra forma, llama sin `try` y revisa `error` tú mismo.
+- Si había una transacción abierta, se revierte al terminar la petición.
+
+```f90f error
+subroutine sin_donde_avisar()
+  try call guardar()
+end subroutine sin_donde_avisar
+```
+
+## JSON
+
+#### `json`
+
+Tiene dos usos. En un tipo, hace que se pueda leer de JSON y escribir a JSON:
+
+```f90f
+module pedidos
+  use, intrinsic :: iso_fortran_env, only: real64
+  use tendroforge
+  implicit none
+
+  type, json :: item_t
+    character(len=:), allocatable :: nombre
+    integer :: cantidad = 1
+  end type item_t
+
+  type, json :: pedido_t
+    character(len=:), allocatable :: cliente
+    real(real64) :: total
+    type(item_t), allocatable :: items(:)
+  end type pedido_t
+end module pedidos
+```
+
+En una petición, `x = request%json()` lee el cuerpo a una variable de uno de esos tipos. Si el cuerpo no sirve, el handler
+responde el error y termina, igual que con [`try`](#try): 415 si no es `application/json`, 400 si está mal formado y 422 si
+falta un campo o es de otro tipo.
+
+```f90f
+handler crear
+  type(pedido_t) :: pedido
+  pedido = request%json()
+  call response%json(pedido, 201)
+end handler crear
+```
+
+Para el resto:
+
+| Quiero | Escribo |
+|---|---|
+| Responder un objeto o una lista | `call response%json(pedido)`, `call response%json(pedidos)` |
+| Leer un texto cualquiera, como la respuesta de otra API | `try call json_parse(texto, pedido)` |
+| Obtener el texto | `texto = to_json(pedido)` |
+| Leer campos sueltos, sin declarar un tipo | `try call request%read_json(doc)`, con `type(json_t) :: doc`, y `try call doc%get_text('/items/0/nombre', nombre)` |
+
+Reglas de los tipos:
+
+- El tipo va en la parte de declaraciones de un módulo, y solo lleva campos. Admite `public` o `private`.
+- La clave JSON es el nombre del campo tal como está escrito, con sus mayúsculas: `precioTotal`. Fortran no las distingue al
+  usarlo.
+- Todo campo es obligatorio, salvo que tenga [`optional`](#optional) o un valor por defecto (`integer :: cantidad = 1`).
+- Las claves del JSON que el tipo no declara se ignoran.
+- Un error dice dónde está: `Falta el campo "/items/1/nombre"`.
+- Campos admitidos: `integer`, `integer(int64)`, `real(real64)`, `logical`, `character(len=:), allocatable`, otros `type, json`, y
+  listas `(:)` de cualquiera de ellos. Una lista de textos es `type(string_t), allocatable :: etiquetas(:)`.
+
+```f90f error
+module medidas
+  type, json :: medida_t
+    real :: alto
+  end type medida_t
+end module medidas
+```
+
+#### `optional`
+
+El campo puede faltar o venir `null`. Queda sin asignar, así que se consulta con `allocated`. Al escribirlo sale `null`.
+
+```f90f
+module clientes
+  type, json :: cliente_t
+    character(len=:), allocatable :: nombre
+    character(len=:), allocatable, optional :: telefono
+    integer, optional :: edad
+  end type cliente_t
+end module clientes
+```
+
+No hace falta escribir `allocatable`: `optional` lo implica. No se combina con un valor por defecto, que ya hace optativo al campo
+(pero no admite `null`).
 
 ## Entidades
 
@@ -691,17 +835,19 @@ JSON y en SQL conserva el suyo.
 {"items": [{"id": 1, "nombre": "Pan"}], "limit": 20, "offset": 0, "has_more": false}
 ```
 
-Los errores van en `application/problem+json`:
+Los errores van en `application/problem+json`. La tabla vale también para `try` y `request%json()`; cualquier código que no
+esté en ella, como los de tus reglas, responde 422 con su mensaje:
 
 | Estado | Cuándo |
 |---|---|
 | 400 | JSON mal formado, o `limit`, `offset` o un filtro inválido |
-| 401, 403 | Sin sesión, o sin permiso; también un gancho que falla con `entity.forbidden` |
+| 401, 403 | Sin sesión, credenciales incorrectas, o sin permiso; también un gancho que falla con `entity.forbidden` |
 | 404 | No existe, o el id no tiene la forma de la clave |
 | 405 | Operación que la entidad no declara |
-| 409 | Valor repetido (`UNIQUE`), referencia inexistente o fila en uso |
+| 409 | Valor repetido (`UNIQUE`), referencia inexistente, fila en uso, o un email ya registrado |
 | 415 | Falta `Content-Type: application/json` |
 | 422 | Campo faltante, de otro tipo, demasiado largo o que no se puede escribir; un `CHECK`; una regla propia |
+| 429 | Demasiados intentos de login |
 | 503 | La base no responde o tardó demasiado |
 
 Los mensajes de la base van al log y nunca al cliente. Un campo desconocido se rechaza en vez de ignorarse.
@@ -748,6 +894,12 @@ table productos
 `{x}` es cero o más veces, `[x]` es optativo, y lo que va entre comillas es literal.
 
 ```
+handler     = "handler" nombre NL { sentencia_fortran NL } "end" "handler" [nombre]
+intento     = "try" "call" procedimiento [ "(" argumentos ")" ]
+lectura     = destino "=" "request" "%" "json" "(" ")"
+tipo_json   = "type" "," "json" [ "," ("public" | "private") ] "::" nombre NL { campo NL } "end" "type" [nombre]
+campo       = tipo { "," ("allocatable" | "optional") } "::" nombre [ "(:)" | "=" valor ] { "," nombre [ ... ] }
+
 entidad     = "entity" tabla NL { sentencia NL } "end" "entity" [tabla]
 sentencia   = "path" "(" texto ")"
             | operacion { clausula }
@@ -774,6 +926,9 @@ lambda      = nombre "=>" expresion
 
 ## Límites
 
+- Una clave JSON que no sea un nombre de Fortran válido (`user-id`, `2x`) no se puede poner en un `type, json`: hay que leerla
+  suelta con `json_t`.
+- El cuerpo de una petición no puede ser una lista al leerlo con `request%json()`: envuélvela en un objeto.
 - Una entidad por tabla. En la API no hay relaciones anidadas: `categoria_id` sale como número, no como objeto.
 - Los filtros son solo por igualdad. Para rangos u otras condiciones, escribe una ruta propia con una consulta.
 - `list` no informa el total de filas, solo si hay más.

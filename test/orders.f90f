@@ -1,0 +1,108 @@
+!> Módulo de prueba escrito como lo haría una app: tipos json, handlers y try.
+module orders
+  use, intrinsic :: iso_fortran_env, only: int64, real64
+  use tendroforge
+  implicit none
+  private
+  public :: item_t, order_t, tree_t, save_order, register_orders
+
+  type, json :: item_t
+    character(len=:), allocatable :: nombre
+    integer :: cantidad = 1                    ! si falta, vale 1
+  end type item_t
+
+  type, public, json :: address_t
+    character(len=:), allocatable :: calle
+  end type address_t
+
+  type, json :: order_t
+    character(len=:), allocatable :: clienteNombre
+    character(len=:), allocatable, optional :: nota
+    integer(int64) :: numero
+    real(real64) :: total
+    logical :: pagado = .false.
+    integer, optional :: descuento, mesa
+    real(real64), optional :: propina
+    logical, optional :: regalo
+    type(address_t) :: envio
+    type(address_t), optional :: facturacion
+
+    type(item_t), allocatable :: items(:)
+    type(item_t), allocatable, optional :: extras(:)
+    type(string_t), allocatable, optional :: etiquetas(:)
+    integer, allocatable, optional :: codigos(:)
+    real(real64), allocatable, optional :: medidas(:)
+    logical, allocatable, optional :: marcas(:)
+  end type order_t
+
+  type, json :: tree_t
+    integer :: valor
+    type(tree_t), allocatable, optional :: hijos(:)
+  end type tree_t
+
+contains
+
+  subroutine register_orders(app)
+    type(app_t), intent(inout) :: app
+    call app%post('/pedidos', create_order)
+    call app%post('/pedidos/manual', create_by_hand)
+    call app%get('/pedidos', list_orders)
+    call app%get('/fijo', fixed)
+  end subroutine register_orders
+
+  handler create_order
+    type(order_t) :: pedido
+
+    pedido = request%json()
+    try call save_order(pedido)
+    call response%json(pedido, 201)
+  end handler create_order
+
+  !> Lo mismo, con la subrutina escrita a mano y otros nombres.
+  subroutine create_by_hand(peticion, respuesta)
+    type(request_t), intent(in) :: peticion
+    type(response_t), intent(inout) :: respuesta
+    type(order_t) :: pedido
+
+    pedido = peticion%json()
+    if (pedido%numero > 0) then
+      try call save_order( &
+        pedido)
+    end if
+    call respuesta%json(pedido)
+  end subroutine create_by_hand
+
+  handler list_orders
+    type(item_t) :: items(2)
+    integer, allocatable :: limite
+
+    try call read_filter(request, 'limite', limite)
+    items(1)%nombre = 'a "b"'
+    items(2)%nombre = 'ñ'
+    if (allocated(limite)) items(1)%cantidad = limite
+    call response%json(items)
+  end handler
+
+  handler fixed
+    call response%text('hola')
+  end handler fixed
+
+  !> Regla de negocio: propaga con try lo que falle más adentro.
+  subroutine save_order(pedido, error)
+    type(order_t), intent(inout) :: pedido
+    type(error_t), allocatable, intent(out) :: error
+
+    try call check_items(pedido%items)
+    pedido%pagado = .true.
+  end subroutine save_order
+
+  subroutine check_items(items, error)
+    type(item_t), intent(in) :: items(:)
+    type(error_t), allocatable, intent(out) :: error
+    integer :: i
+    do i = 1, size(items)
+      if (items(i)%cantidad < 1) call fail(error, 'pedidos.cantidad', 'La cantidad debe ser positiva')
+    end do
+  end subroutine check_items
+
+end module orders
