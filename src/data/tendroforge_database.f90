@@ -397,6 +397,8 @@ contains
     case default
       if (sqlstate(1:2) == '08') then
         code = 'db.unavailable'
+      else if (sqlstate(1:2) == '22') then
+        code = 'db.invalid_value'  ! fecha imposible, número fuera de rango, uuid mal formado...
       else
         code = 'db.error'
       end if

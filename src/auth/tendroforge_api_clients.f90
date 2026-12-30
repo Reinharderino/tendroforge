@@ -141,7 +141,7 @@ contains
                     'ON CONFLICT (client_id, role_id) DO UPDATE SET expires_at = EXCLUDED.expires_at', &
                     params, error, affected)
     if (allocated(error)) then
-      if (error%code == 'db.error') call fail(error, 'auth.invalid_date', 'La fecha de vencimiento no es válida')
+      if (error%code == 'db.invalid_value') call fail(error, 'auth.invalid_date', 'La fecha de vencimiento no es válida')
       return
     end if
     if (affected == 0) call fail(error, 'auth.unknown_role', 'No existe el rol "'//role//'"')

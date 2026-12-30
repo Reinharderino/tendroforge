@@ -234,7 +234,7 @@ contains
                     'ON CONFLICT (user_id, role_id) DO UPDATE SET expires_at = EXCLUDED.expires_at, '// &
                     'granted_by = EXCLUDED.granted_by, granted_at = now()', params, error)
     if (allocated(error)) then
-      if (error%code == 'db.error') call fail(error, 'auth.invalid_date', 'La fecha de vencimiento no es válida')
+      if (error%code == 'db.invalid_value') call fail(error, 'auth.invalid_date', 'La fecha de vencimiento no es válida')
     end if
   end subroutine assign_role
 
