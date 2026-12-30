@@ -62,6 +62,9 @@ Los `type, json` extienden `json_object_t`: `forge build` escribe su `from_json`
 recorrer los campos de un tipo en ejecución. Bajan por nodos del árbol y no por punteros: con punteros, leer una lista de n
 elementos costaría n². `json_writer_t` crece al doble por la misma razón.
 
+`json(a=x)` se traduce a una expresión, `json_new(json_member('a', x))`. `json_member` recibe `class(*), optional, value(..)`: así una
+sola función acepta cualquier tipo, escalar o lista, y un `allocatable` sin asignar llega como ausente y sale `null`.
+
 ## Sesiones
 
 `use_sessions` registra un middleware que, en cada petición, busca la sesión por el SHA-256 del token
@@ -173,7 +176,8 @@ snapshot + .f90f ──forge build──> .f90              (commiteado; la CI c
 ```
 
 Piezas de `tools/forge`, de adentro hacia afuera: `forge_text` (sentencias, listas, corte de líneas),
-`forge_schema` (lee el snapshot), `forge_query` (consultas), `forge_json_type` (`type, json`), `forge_flow` (`handler`, `try` y
+`forge_schema` (lee el snapshot), `forge_query` (consultas), `forge_json_type` (`type, json`), `forge_json_value`
+(`json(campo=valor)`), `forge_flow` (`handler`, `try` y
 `request%json()`), `forge_entity` (lee y comprueba un bloque `entity`),
 `forge_entity_code` (escribe su módulo) y `forge_transpile` (recorre el archivo). Ninguna conoce PostgreSQL ni el framework. `forge_schema_export` es la
 excepción: usa `tendroforge` para aplicar las migraciones con el mismo motor que la app.

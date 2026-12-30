@@ -37,7 +37,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
   parámetros por construcción.
 - Consultas con lambdas en archivos `.f90f` (`from(t)%where(p => p%precio > x)%take(20)`), que
   `forge build` convierte en llamadas al builder. La CI comprueba que los generados estén al día.
-- Handlers cortos: `handler`, `try call` y `pedido = request%json()` sobre tipos `type, json`; un error responde solo y termina
+- Handlers cortos: `handler`, `try call` y `pedido = request%json()` sobre tipos `type, json`, y objetos al
+  vuelo con `response%json(id=1, nombre=n)`; un error responde solo y termina
   el handler.
 - CRUD desde la base: un bloque `entity` de unas 15 líneas en un `.f90f` genera la API JSON de una tabla
   (permisos, filtros, búsqueda, páginas, validación, auditoría) y, con `pages`, su interfaz HTML sin JavaScript, con reglas propias en un submódulo aparte.
@@ -53,7 +54,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 
 ## Qué se comprobó
 
-- 820 comprobaciones del framework, 361 de `forge` (230 son del glosario), las pruebas del catálogo y del saludo de ejemplo y
+- 821 comprobaciones del framework, 381 de `forge` (233 son del glosario), las pruebas del catálogo y del saludo de ejemplo y
   las de punta a punta: todas pasan. Las unitarias y las del ejemplo, bajo valgrind.
 - Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers
   con la base activa.

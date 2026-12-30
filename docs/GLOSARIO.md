@@ -29,7 +29,7 @@ antes de compilar; el resto del archivo pasa intacto. Este documento define cada
 |---|---|---|
 | [`handler`](#handler) | módulo | Una subrutina que atiende una petición |
 | [`try`](#try) | procedimiento | Llama, y si falla responde o propaga el error |
-| [`json`](#json) | `type` y petición | Convierte entre JSON y un tipo |
+| [`json`](#json) | `type`, petición y respuesta | Lee JSON a un tipo, lo escribe, o arma un objeto nuevo |
 | [`optional`](#optional) | campo de `type, json` | El campo puede faltar |
 | [`entity`](#entity) | archivo | Abre el bloque que expone una tabla |
 | [`path`](#path) | entidad | Ruta base de la API |
@@ -145,7 +145,7 @@ end subroutine sin_donde_avisar
 
 #### `json`
 
-Tiene dos usos. En un tipo, hace que se pueda leer de JSON y escribir a JSON:
+Tiene tres usos. En un tipo, hace que se pueda leer de JSON y escribir a JSON:
 
 ```f90f
 module pedidos
@@ -178,11 +178,47 @@ handler crear
 end handler crear
 ```
 
+Con argumentos con nombre, arma un objeto nuevo sin declarar un tipo:
+
+```f90f
+handler crear
+  type(pedido_t) :: pedido
+  pedido = request%json()
+  call response%json(id=pedido%id, estado='creado', total=pedido%total, 201)
+end handler crear
+```
+
+```f90f
+handler resumen
+  call response%json(cliente=json(nombre=nombre, 'user-id'=id), items=items, etiquetas=['a', 'b'])
+end handler resumen
+```
+
+- Admite los campos que quieras, de estos tipos: números, textos, `logical`, `string_t`, objetos `type, json`, otro `json(...)`, y
+  listas de cualquiera de ellos. Uno sin asignar sale `null`.
+- En `response%json(...)`, un último argumento sin nombre es el estado. Sin él, es 200.
+- Fuera de una respuesta es una expresión: `texto = to_json(json(id=1))`. `json()` es `{}`.
+- La clave conserva las mayúsculas. Si no es un nombre válido en Fortran, va entre comillas.
+- Si el primer argumento no lleva nombre, no se toca: `response%json(pedido, 201)` sigue respondiendo el objeto.
+- Un valor de otro tipo (una fecha propia, un tipo sin `json`, una matriz) detiene el programa al ejecutarse, con el nombre del campo:
+  el compilador no puede detectarlo.
+- Los textos de largo fijo se escriben con sus espacios finales. Usa `trim`.
+
+```f90f error
+handler repetido
+  call response%json(id=1, id=2)
+end handler repetido
+```
+
+Úsalo para respuestas cortas. Si la misma forma se repite, o hay que leerla, conviene un `type, json`: ahí el compilador revisa los
+nombres.
+
 Para el resto:
 
 | Quiero | Escribo |
 |---|---|
-| Responder un objeto o una lista | `call response%json(pedido)`, `call response%json(pedidos)` |
+| Responder un objeto nuevo | `call response%json(id=1, nombre=n)` |
+| Responder un objeto con su tipo, o una lista | `call response%json(pedido)`, `call response%json(pedidos)` |
 | Leer un texto cualquiera, como la respuesta de otra API | `try call json_parse(texto, pedido)` |
 | Obtener el texto | `texto = to_json(pedido)` |
 | Leer campos sueltos, sin declarar un tipo | `try call request%read_json(doc)`, con `type(json_t) :: doc`, y `try call doc%get_text('/items/0/nombre', nombre)` |
@@ -896,6 +932,9 @@ table productos
 ```
 handler     = "handler" nombre NL { sentencia_fortran NL } "end" "handler" [nombre]
 intento     = "try" "call" procedimiento [ "(" argumentos ")" ]
+objeto      = "json" "(" [ clave "=" expresion { "," clave "=" expresion } ] ")"
+respuesta   = "response" "%" "json" "(" clave "=" expresion { "," clave "=" expresion } [ "," estado ] ")"
+clave       = nombre | texto
 lectura     = destino "=" "request" "%" "json" "(" ")"
 tipo_json   = "type" "," "json" [ "," ("public" | "private") ] "::" nombre NL { campo NL } "end" "type" [nombre]
 campo       = tipo { "," ("allocatable" | "optional") } "::" nombre [ "(:)" | "=" valor ] { "," nombre [ ... ] }
@@ -927,7 +966,7 @@ lambda      = nombre "=>" expresion
 ## Límites
 
 - Una clave JSON que no sea un nombre de Fortran válido (`user-id`, `2x`) no se puede poner en un `type, json`: hay que leerla
-  suelta con `json_t`.
+  suelta con `json_t`. Para escribirla, `json('user-id'=id)`.
 - El cuerpo de una petición no puede ser una lista al leerlo con `request%json()`: envuélvela en un objeto.
 - Una entidad por tabla. En la API no hay relaciones anidadas: `categoria_id` sale como número, no como objeto.
 - Los filtros son solo por igualdad. Para rangos u otras condiciones, escribe una ruta propia con una consulta.

@@ -118,6 +118,12 @@ handler crear
 end handler crear
 ```
 
+Para una respuesta corta no hace falta un tipo: los argumentos con nombre arman el objeto, y el último, sin nombre, es el estado.
+
+```fortran
+call response%json(id=pedido%id, estado='creado', cliente=json(nombre=n, activo=.true.), 201)
+```
+
 `forge build` escribe la conversión de cada campo y la revisión de cada error. Los mensajes dicen el lugar: `Falta el campo
 "/items/1/nombre"`. También hay `json_parse(texto, pedido, error)` y `to_json(pedido)`. Todas las reglas están en el
 [glosario](docs/GLOSARIO.md#json).

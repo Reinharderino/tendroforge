@@ -16,13 +16,14 @@
 !> El árbol vive en arreglos de enteros y un solo texto con las cadenas ya decodificadas: nada de
 !> arreglos de tipos con componentes allocatable, con los que gfortran pierde memoria.
 module tendroforge_json
-  use, intrinsic :: iso_fortran_env, only: int64, real64
+  use, intrinsic :: iso_fortran_env, only: int32, int64, real32, real64
   use tendroforge_error, only: error_t, fail
   use tendroforge_text, only: is_valid_utf8, json_string, real_text, string_t, to_text
   implicit none
   private
   public :: json_t, json_parse, MAX_DEPTH
   public :: json_object_t, json_writer_t, to_json
+  public :: json_value_t, json_new, json_member
 
   integer, parameter :: MAX_DEPTH = 64
   integer, parameter :: INITIAL_NODES = 64
@@ -104,6 +105,15 @@ module tendroforge_json
     procedure(from_json_i), deferred :: from_json
     procedure(write_json_i), deferred :: write_json
   end type json_object_t
+
+  !> Un objeto ya escrito: lo que devuelve json(campo=valor, ...). Solo sirve para escribir.
+  type, extends(json_object_t) :: json_value_t
+    private
+    character(len=:), allocatable :: text
+  contains
+    procedure :: from_json => value_from_json
+    procedure :: write_json => value_write_json
+  end type json_value_t
 
   abstract interface
     !> `node` es el objeto dentro de `json`, y `path` su lugar, para los mensajes ("/items/0").
@@ -1306,7 +1316,7 @@ contains
     integer :: i
     call out%raw('[')
     do i = 1, size(objects)
-      call objects(i)%write_json(out)  ! pone su propia coma
+      call objects(i)%write_json(out)
     end do
     call out%raw(']')
     text = out%buffer(:out%used)
@@ -1327,11 +1337,11 @@ contains
     self%used = self%used + len(piece)
   end subroutine writer_raw
 
-  !> Coma, salvo tras abrir un objeto o una lista, o después de una clave.
+  !> Coma, salvo tras abrir un objeto o una lista, después de una clave o de otra coma.
   subroutine writer_separate(self)
     class(json_writer_t), intent(inout) :: self
     if (self%used == 0) return
-    if (index('{[:', self%buffer(self%used:self%used)) == 0) call self%raw(',')
+    if (index('{[:,', self%buffer(self%used:self%used)) == 0) call self%raw(',')
   end subroutine writer_separate
 
   subroutine writer_key(self, name)
@@ -1536,5 +1546,108 @@ contains
     end do
     call self%raw(']')
   end subroutine write_items_logical
+
+  ! ---- json(campo=valor, ...) ----
+
+  !> `forge build` traduce json(a=x, b=y) a json_new(json_member('a', x)//json_member('b', y)).
+  function json_new(members) result(value)
+    character(len=*), intent(in) :: members
+    type(json_value_t) :: value
+    value%text = '{'//members(2:)//'}'  ! cada miembro empieza con su coma
+  end function json_new
+
+  !> Un miembro, `,"nombre":valor`. Acepta números, textos, logical, string_t, objetos json y listas de todos
+  !> ellos. Un `allocatable` sin asignar llega como argumento ausente, y se escribe null.
+  function json_member(name, value) result(member)
+    character(len=*), intent(in) :: name
+    class(*), intent(in), optional :: value(..)
+    character(len=:), allocatable :: member
+    type(json_writer_t) :: out
+    integer :: i
+
+    call out%raw(','//json_string(name)//':')
+    if (present(value)) then
+      select rank (value)
+      rank (0)
+        call write_any(out, name, value)
+      rank (1)
+        call out%raw('[')
+        do i = 1, size(value)
+          call out%separate()
+          call write_any(out, name, value(i))
+        end do
+        call out%raw(']')
+      rank default
+        call unsupported(name)
+      end select
+    else
+      call out%raw('null')
+    end if
+    member = out%buffer(:out%used)
+  end function json_member
+
+  subroutine write_any(out, name, value)
+    type(json_writer_t), intent(inout) :: out
+    character(len=*), intent(in) :: name
+    class(*), intent(in) :: value
+
+    select type (value)
+    type is (character(len=*)); call out%raw(json_string(value))
+    type is (integer(int32)); call out%raw(int_literal(value))
+    type is (integer(int64)); call out%raw(int64_literal(value))
+    type is (real(real64)); call out%raw(real_literal(value))
+    type is (real(real32)); call out%raw(real_literal(widened(value)))
+    type is (logical); call out%raw(logical_literal(value))
+    type is (string_t)
+      if (allocated(value%text)) then
+        call out%raw(json_string(value%text))
+      else
+        call out%raw('null')
+      end if
+    class is (json_object_t); call value%write_json(out)
+    class default; call unsupported(name)
+    end select
+  end subroutine write_any
+
+  !> El real64 que se escribe igual que el real simple: 0.1 y no 0.10000000149.
+  real(real64) function widened(value)
+    real(real32), intent(in) :: value
+    character(len=20) :: buffer, layout
+    real(real32) :: again
+    integer :: digits, status
+
+    widened = real(value, real64)
+    if (.not. abs(value) <= huge(value)) return
+    do digits = 0, 8
+      write (layout, '(a,i0,a)') '(es20.', digits, ')'
+      write (buffer, layout) value
+      read (buffer, *, iostat=status) again
+      if (status == 0 .and. .not. (again < value .or. again > value)) exit
+    end do
+    read (buffer, *, iostat=status) widened
+  end function widened
+
+  !> Error de programación, no de datos: el compilador no puede verlo porque acepta cualquier tipo.
+  subroutine unsupported(name)
+    character(len=*), intent(in) :: name
+    error stop 'tendroforge: json() no sabe escribir el tipo del campo "'//name//'"'
+  end subroutine unsupported
+
+  recursive subroutine value_from_json(self, json, node, path, error)
+    class(json_value_t), intent(inout) :: self
+    type(json_t), intent(in) :: json
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path
+    type(error_t), allocatable, intent(inout) :: error
+    self%text = '{}'
+    if (json%size(node) >= 0) call fail(error, 'json.write_only', 'No se puede leer "'//path//'" sin un type json')
+  end subroutine value_from_json
+
+  recursive subroutine value_write_json(self, out)
+    class(json_value_t), intent(in) :: self
+    type(json_writer_t), intent(inout) :: out
+    call out%separate()
+    call out%raw(self%text)
+  end subroutine value_write_json
 
 end module tendroforge_json

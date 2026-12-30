@@ -131,6 +131,11 @@ contains
     call send('GET', '/pedidos?limite=4', '', 200, '[{"nombre":"a \"b\"","cantidad":4},{"nombre":"ñ","cantidad":1}]')
     call send('GET', '/pedidos?limite=x', '', 400, 'limite')
     call send('GET', '/fijo', '', 200, 'hola')
+    call send('GET', '/anonimo', '', 202, '{"texto":"ñ \"x\" ","fijo":"fijo","entero":-1,"largo":9007199254740993,'// &
+              '"real":1.5,"simple":0.1,"logico":true,"sinTexto":null,"sinNumero":null,"sinLista":null,"sinObjeto":null,'// &
+              '"sinObjetos":null,"numeros":[1,2],"reales":[0.5],"logicos":[true,false],"etiquetas":["uno",""],'// &
+              '"objeto":{"nombre":"c","cantidad":1},"objetos":[{"nombre":"a","cantidad":1},{"nombre":"b","cantidad":1}],'// &
+              '"vacios":[],"con-guion":{"anidado":{"hondo":2},"nada":{}}}')
   end subroutine test_http
 
   !> Una lista larga cuesta lo que mide: con punteros, 100.000 elementos serían 5.000 millones de pasos.

@@ -11,15 +11,6 @@ module accounts_http
     character(len=:), allocatable :: email, password
   end type credentials_t
 
-  type, json :: created_t
-    integer(int64) :: id
-  end type created_t
-
-  type, json :: me_t
-    integer(int64) :: id
-    character(len=:), allocatable :: csrf
-  end type me_t
-
 contains
 
   subroutine register_accounts(app)
@@ -38,11 +29,11 @@ contains
 
   handler sign_up
     type(credentials_t) :: credentials
-    type(created_t) :: user
+    integer(int64) :: user_id
 
     credentials = request%json()
-    try call create_user(credentials%email, credentials%password, user%id)
-    call response%json(user, 201)
+    try call create_user(credentials%email, credentials%password, user_id)
+    call response%json(id=user_id, 201)
   end handler sign_up
 
   handler sign_in
@@ -60,11 +51,7 @@ contains
 
   !> El frontend guarda el token CSRF y lo manda en X-CSRF-Token en cada POST, PUT, PATCH o DELETE.
   handler show_me
-    type(me_t) :: me
-
-    me%id = current_user_id(request)
-    me%csrf = csrf_token(request)
-    call response%json(me)
+    call response%json(id=current_user_id(request), csrf=csrf_token(request))
   end handler show_me
 
 end module accounts_http

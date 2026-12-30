@@ -3,6 +3,7 @@
 !> - `entity tabla ... end entity`, que se convierte en un módulo completo (forge_entity);
 !> - `q = from(tabla)%where(p => ...)` (forge_query);
 !> - `type, json :: nombre` (forge_json_type);
+!> - `json(campo=valor, ...)` (forge_json_value);
 !> - `handler`, `try call` y `x = request%json()` (forge_flow).
 !>
 !> El significado de cada palabra está en docs/GLOSARIO.md.
@@ -13,9 +14,10 @@ module forge_transpile
   use forge_flow, only: close_handler, context_t, is_handler, is_json_read, is_try, open_handler, track_context, &
                         translate_json_read, translate_try
   use forge_json_type, only: has_json_type, is_json_type, translate_json_type
+  use forge_json_value, only: has_json_value, rewrite_json_values
   use forge_query, only: is_query, translate_query
   use forge_schema, only: schema_t
-  use forge_text, only: NL, count_lines, next_statement, next_word, number_text, skip_spaces
+  use forge_text, only: NL, count_lines, emit, next_statement, next_word, number_text, skip_spaces
   implicit none
   private
   public :: transpile_text
@@ -37,7 +39,7 @@ contains
                                      pending
     type(context_t) :: context
     integer :: position, line_number, first_line, error_line
-    logical :: marked, json_types, in_module, in_type
+    logical :: marked, json_types, json_values, in_module, in_type, rewritten
 
     marked = .false.
     if (present(markers)) marked = markers
@@ -54,12 +56,22 @@ contains
     if (marked) output = output//marker(1, source_name)
     call context%reset()
     json_types = has_json_type(input)
+    json_values = has_json_value(input)
     pending = ''         ! procedimientos de los type json, a la espera del contains del módulo
     in_module = .false.  ! en la parte de declaraciones de un módulo
     in_type = .false.    ! su contains no es el del módulo
     do while (position <= len(input))
       first_line = line_number + 1
       call next_statement(input, position, line_number, raw, code, indent)
+      rewritten = .false.
+      if (json_values) then
+        call rewrite_json_values(code, generated, rewritten, message)
+        if (fails()) return
+        if (rewritten) then
+          code = generated
+          raw = emit(indent, trim(adjustl(code)))
+        end if
+      end if
 
       if (is_entity(code)) then
         if (.not. present(schema)) then
@@ -107,7 +119,12 @@ contains
         call add_at_source()
       else
         call track_context(code, context)
-        call follow_module()
+        if (rewritten) then
+          generated = raw
+          call add_at_source()
+        else
+          call follow_module()
+        end if
       end if
     end do
     if (len(context%handler) > 0) then
@@ -140,7 +157,7 @@ contains
       start = 1
       do while (start <= len(generated))
         finish = start + index(generated(start:), NL) - 1
-        if (index(generated(start:finish), 'call ') > 0) output = output//marker(first_line, source_name)
+        if (start == 1 .or. index(adjustl(generated(start:finish)), 'call ') == 1) output = output//marker(first_line, source_name)
         output = output//generated(start:finish)
         start = finish + 1
       end do
@@ -155,7 +172,7 @@ contains
       cursor = 1
       first = next_word(code, cursor)
       second = ''
-      if (first == 'end' .or. first == 'module') second = next_word(code, cursor)
+      if (first == 'end' .or. first == 'module' .or. first == 'program') second = next_word(code, cursor)
       if (first == 'end' .and. (second == 'module' .or. second == 'submodule')) first = 'endmodule'
 
       if (first == 'endmodule' .or. first == 'endsubmodule') then
@@ -180,10 +197,9 @@ contains
             second /= 'subroutine' .and. second /= 'function' .and. second /= 'pure' .and. second /= 'recursive')) then
           in_module = .true.
           in_type = .false.
-          if (json_types) then
-            generated = '  use tendroforge, only: json_object_t, json_t, json_writer_t, error_t, to_text'//NL
-            call add_generated()
-          end if
+          call add_imports()
+        else if (first == 'program' .and. len(second) > 0) then
+          call add_imports()
         else if (first == 'type') then
           call skip_spaces(code, cursor)
           if (cursor <= len(code)) in_type = in_type .or. code(cursor:cursor) /= '('
@@ -192,6 +208,14 @@ contains
         end if
       end if
     end subroutine follow_module
+
+    !> Lo que nombra el código generado. Repetir un `use` que ya está es válido en Fortran.
+    subroutine add_imports()
+      generated = ''
+      if (json_types) generated = '  use tendroforge, only: json_object_t, json_t, json_writer_t, error_t, to_text'//NL
+      if (json_values) generated = generated//'  use tendroforge, only: json_member, json_new'//NL
+      if (len(generated) > 0) call add_generated()
+    end subroutine add_imports
 
   end subroutine transpile_text
 

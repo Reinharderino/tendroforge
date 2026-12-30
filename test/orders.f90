@@ -4,6 +4,7 @@
 module orders
 # 6 "orders.f90"
   use tendroforge, only: json_object_t, json_t, json_writer_t, error_t, to_text
+  use tendroforge, only: json_member, json_new
 # 3 "orders.f90f"
   use, intrinsic :: iso_fortran_env, only: int64, real64
   use tendroforge
@@ -11,7 +12,7 @@ module orders
   private
   public :: item_t, order_t, tree_t, save_order, register_orders
 
-# 15 "orders.f90"
+# 16 "orders.f90"
   type, extends(json_object_t) :: item_t
     character(len=:), allocatable :: nombre
     integer :: cantidad = 1
@@ -21,7 +22,7 @@ module orders
   end type item_t
 # 13 "orders.f90f"
 
-# 25 "orders.f90"
+# 26 "orders.f90"
   type, public, extends(json_object_t) :: address_t
     character(len=:), allocatable :: calle
   contains
@@ -30,7 +31,7 @@ module orders
   end type address_t
 # 17 "orders.f90f"
 
-# 34 "orders.f90"
+# 35 "orders.f90"
   type, extends(json_object_t) :: order_t
     character(len=:), allocatable :: clienteNombre
     character(len=:), allocatable :: nota
@@ -56,7 +57,7 @@ module orders
   end type order_t
 # 37 "orders.f90f"
 
-# 60 "orders.f90"
+# 61 "orders.f90"
   type, extends(json_object_t) :: tree_t
     integer :: valor
     type(tree_t), allocatable :: hijos(:)
@@ -67,7 +68,7 @@ module orders
 # 42 "orders.f90f"
 
 contains
-# 71 "orders.f90"
+# 72 "orders.f90"
   recursive subroutine item_t_from_json(self, json, node, path, error)
     class(item_t), intent(inout) :: self
     type(json_t), intent(in) :: json
@@ -271,33 +272,23 @@ contains
     call app%post('/pedidos/manual', create_by_hand)
     call app%get('/pedidos', list_orders)
     call app%get('/fijo', fixed)
+    call app%get('/anonimo', anonymous)
   end subroutine register_orders
 
-# 277 "orders.f90"
+# 279 "orders.f90"
   subroutine create_order(request, response)
     use tendroforge, only: request_t, response_t
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response
-# 54 "orders.f90f"
+# 55 "orders.f90f"
     type(order_t) :: pedido
 
+# 57 "orders.f90f"
     block
       use tendroforge, only: tf_error_t => error_t, tf_respond_error => respond_error
       type(tf_error_t), allocatable :: tf_error
-# 56 "orders.f90f"
+# 57 "orders.f90f"
       call request%read_json(pedido, error=tf_error)
-      if (allocated(tf_error)) then
-# 56 "orders.f90f"
-        call tf_respond_error(request, response, tf_error)
-        return
-      end if
-    end block
-# 57 "orders.f90f"
-    block
-      use tendroforge, only: tf_error_t => error_t, tf_respond_error => respond_error
-      type(tf_error_t), allocatable :: tf_error
-# 57 "orders.f90f"
-      call save_order(pedido, error=tf_error)
       if (allocated(tf_error)) then
 # 57 "orders.f90f"
         call tf_respond_error(request, response, tf_error)
@@ -305,10 +296,23 @@ contains
       end if
     end block
 # 58 "orders.f90f"
+# 58 "orders.f90f"
+    block
+      use tendroforge, only: tf_error_t => error_t, tf_respond_error => respond_error
+      type(tf_error_t), allocatable :: tf_error
+# 58 "orders.f90f"
+      call save_order(pedido, error=tf_error)
+      if (allocated(tf_error)) then
+# 58 "orders.f90f"
+        call tf_respond_error(request, response, tf_error)
+        return
+      end if
+    end block
+# 59 "orders.f90f"
     call response%json(pedido, 201)
-# 310 "orders.f90"
+# 314 "orders.f90"
   end subroutine create_order
-# 60 "orders.f90f"
+# 61 "orders.f90f"
 
   !> Lo mismo, con la subrutina escrita a mano y otros nombres.
   subroutine create_by_hand(peticion, respuesta)
@@ -316,85 +320,132 @@ contains
     type(response_t), intent(inout) :: respuesta
     type(order_t) :: pedido
 
+# 68 "orders.f90f"
     block
       use tendroforge, only: tf_error_t => error_t, tf_respond_error => respond_error
       type(tf_error_t), allocatable :: tf_error
-# 67 "orders.f90f"
+# 68 "orders.f90f"
       call peticion%read_json(pedido, error=tf_error)
       if (allocated(tf_error)) then
-# 67 "orders.f90f"
+# 68 "orders.f90f"
         call tf_respond_error(peticion, respuesta, tf_error)
         return
       end if
     end block
-# 68 "orders.f90f"
+# 69 "orders.f90f"
     if (pedido%numero > 0) then
+# 70 "orders.f90f"
       block
         use tendroforge, only: tf_error_t => error_t, tf_respond_error => respond_error
         type(tf_error_t), allocatable :: tf_error
-# 69 "orders.f90f"
+# 70 "orders.f90f"
         call save_order( pedido, error=tf_error)
         if (allocated(tf_error)) then
-# 69 "orders.f90f"
+# 70 "orders.f90f"
           call tf_respond_error(peticion, respuesta, tf_error)
           return
         end if
       end block
-# 71 "orders.f90f"
+# 72 "orders.f90f"
     end if
     call respuesta%json(pedido)
   end subroutine create_by_hand
 
-# 349 "orders.f90"
+# 355 "orders.f90"
   subroutine list_orders(request, response)
     use tendroforge, only: request_t, response_t
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response
-# 76 "orders.f90f"
+# 77 "orders.f90f"
     type(item_t) :: items(2)
     integer, allocatable :: limite
 
+# 80 "orders.f90f"
     block
       use tendroforge, only: tf_error_t => error_t, tf_respond_error => respond_error
       type(tf_error_t), allocatable :: tf_error
-# 79 "orders.f90f"
+# 80 "orders.f90f"
       call read_filter(request, 'limite', limite, error=tf_error)
       if (allocated(tf_error)) then
-# 79 "orders.f90f"
+# 80 "orders.f90f"
         call tf_respond_error(request, response, tf_error)
         return
       end if
     end block
-# 80 "orders.f90f"
+# 81 "orders.f90f"
     items(1)%nombre = 'a "b"'
     items(2)%nombre = 'ñ'
     if (allocated(limite)) items(1)%cantidad = limite
     call response%json(items)
-# 374 "orders.f90"
+# 381 "orders.f90"
   end subroutine list_orders
-# 85 "orders.f90f"
+# 86 "orders.f90f"
 
-# 378 "orders.f90"
+# 385 "orders.f90"
   subroutine fixed(request, response)
     use tendroforge, only: request_t, response_t
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response
-# 87 "orders.f90f"
+# 88 "orders.f90f"
     call response%text('hola')
-# 385 "orders.f90"
+# 392 "orders.f90"
     if (len(request%path) < 0) return
   end subroutine fixed
-# 89 "orders.f90f"
+# 90 "orders.f90f"
+
+  !> Un objeto sin tipo, con todo lo que puede llevar.
+# 398 "orders.f90"
+  subroutine anonymous(request, response)
+    use tendroforge, only: request_t, response_t
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+# 93 "orders.f90f"
+    type(item_t) :: items(2), one
+    type(item_t), allocatable :: no_items(:), no_item
+    type(string_t) :: tags(2)
+    integer, allocatable :: no_number, no_numbers(:)
+    character(len=:), allocatable :: text, no_text
+    character(len=5) :: fixed_text = 'fijo'
+    real :: single = 0.1
+    integer(int64) :: wide = 9007199254740993_int64
+
+    text = 'ñ "x" '
+    items(1)%nombre = 'a'
+    items(2)%nombre = 'b'
+    one%nombre = 'c'
+    tags(1)%text = 'uno'
+    if (request%method == 'NUNCA') then  ! para que el compilador no sepa que quedan sin asignar
+      no_text = ''
+      allocate (no_number, no_numbers(1), source=1)
+      allocate (no_item, no_items(1), source=one)
+    end if
+    tags(2)%text = ''
+# 113 "orders.f90f"
+    call response%json(json_new(json_member('texto', text)//json_member('fijo', &
+        trim(fixed_text))//json_member('entero', -1)//json_member('largo', &
+        wide)//json_member('real', 1.5_real64)//json_member('simple', &
+        single)//json_member('logico', .true.)//json_member('sinTexto', &
+        no_text)//json_member('sinNumero', no_number)//json_member('sinLista', &
+        no_numbers)//json_member('sinObjeto', no_item)//json_member('sinObjetos', &
+        no_items)//json_member('numeros', [1, 2])//json_member('reales', &
+        [0.5_real64])//json_member('logicos', [.true., .false.])//json_member('etiquetas', &
+        tags)//json_member('objeto', one)//json_member('objetos', items)//json_member('vacios', &
+        items(1:0))//json_member('con-guion', json_new(json_member('anidado', &
+        json_new(json_member('hondo', size(items))))//json_member('nada', json_new(''))))), 202)
+# 118 "orders.f90f"
+# 437 "orders.f90"
+  end subroutine anonymous
+# 119 "orders.f90f"
 
   !> Regla de negocio: propaga con try lo que falle más adentro.
   subroutine save_order(pedido, error)
     type(order_t), intent(inout) :: pedido
     type(error_t), allocatable, intent(out) :: error
 
-# 95 "orders.f90f"
+# 125 "orders.f90f"
     call check_items(pedido%items, error=error)
     if (allocated(error)) return
-# 96 "orders.f90f"
+# 126 "orders.f90f"
     pedido%pagado = .true.
   end subroutine save_order
 

@@ -10,10 +10,6 @@ module greetings_http
     character(len=:), allocatable :: name
   end type name_t
 
-  type, json :: message_t
-    character(len=:), allocatable :: message
-  end type message_t
-
   character(len=*), parameter :: PAGE_START = &
     '<!doctype html><html lang="es"><meta charset="utf-8">'// &
     '<meta name="viewport" content="width=device-width"><title>TendroForge</title><main>'
@@ -58,20 +54,20 @@ contains
   end handler submit_form
 
   handler show_greeting
-    type(message_t) :: reply
+    character(len=:), allocatable :: greeting
 
-    try call greet(request%param('name'), reply%message)
-    call response%json(reply)
+    try call greet(request%param('name'), greeting)
+    call response%json(message=greeting)
   end handler show_greeting
 
   !> {"name": "Ana"} -> {"message": "Hola, Ana"}
   handler create_greeting
     type(name_t) :: person
-    type(message_t) :: reply
+    character(len=:), allocatable :: greeting
 
     person = request%json()
-    try call greet(person%name, reply%message)
-    call response%json(reply)
+    try call greet(person%name, greeting)
+    call response%json(message=greeting)
   end handler create_greeting
 
 end module greetings_http

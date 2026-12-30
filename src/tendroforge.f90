@@ -22,7 +22,7 @@ module tendroforge
   use tendroforge_error, only: error_t, fail
   use tendroforge_health, only: add_readiness_check, register_health
   use tendroforge_http, only: request_t, response_t
-  use tendroforge_json, only: json_object_t, json_parse, json_t, json_writer_t, to_json
+  use tendroforge_json, only: json_member, json_new, json_object_t, json_parse, json_t, json_value_t, json_writer_t, to_json
   use tendroforge_log, only: log_error, log_info
   use tendroforge_oidc, only: use_oidc
   use tendroforge_pages, only: action_notice, cell, entity_error_page, entity_form, entity_page, filter_field, &

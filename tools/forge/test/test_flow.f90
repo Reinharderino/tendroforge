@@ -52,6 +52,31 @@ contains
     call expect('otro objeto no se toca', H//'  a = otro%json()'//NL//E, 'a = otro%json()')
     call expect_error('json con argumentos', H//'  a = request%json(b)'//NL//E, ':2: ', 'argumentos')
 
+    ! json(campo=valor, ...)
+    call expect('objeto anonimo', H//'  call response%json(id=p%id, nombre=n)'//NL//E, &
+                "call response%json(json_new(json_member('id', p%id)//json_member('nombre', n)))")
+    call expect('con estado al final', H//'  call response%json(id=1, 201)'//NL//E, "json_member('id', 1)), 201)")
+    call expect('como expresion', H//'  t = to_json(json(a=1))'//NL//E, "to_json(json_new(json_member('a', 1)))")
+    call expect('anidado', H//'  call response%json(a=json(b=f(1, 2)))'//NL//E, &
+                "json_member('a', json_new(json_member('b', f(1, 2))))")
+    call expect('vacio', H//'  t = to_json(json())'//NL//E, "json_new('')")
+    call expect('conserva mayusculas y espacios', H//'  call response%json( precioTotal = 1 )'//NL//E, &
+                "json_member('precioTotal', 1)")
+    call expect('clave entre comillas', H//"  call response%json('user-id'=1)"//NL//E, "json_member('user-id', 1)")
+    call expect('tras un if', H//'  if (a) call response%json(ok=.true.)'//NL//E, "if (a) call response%json(json_new(")
+    call expect('comparar no es nombrar', H//'  call response%json(a == b)'//NL//E, 'call response%json(a == b)')
+    call expect('un objeto sigue igual', H//'  call response%json(pedido, status=201)'//NL//E, &
+                'call response%json(pedido, status=201)')
+    call expect('dentro de un texto no se toca', H//"  x = 'json(a=1)'"//NL//E, "x = 'json(a=1)'")
+    call expect('importa lo que usa en un modulo', 'module m'//NL//'contains'//NL//H//'  call response%json(a=1)'//NL//E// &
+                'end module m'//NL, 'only: json_member, json_new')
+    call expect('importa en un programa', 'program p'//NL//'t = to_json(json(a=1))'//NL//'end program p'//NL, &
+                'program p'//NL//'  use tendroforge, only: json_member, json_new')
+    call expect_error('clave repetida', H//'  call response%json(a=1, a=2)'//NL//E, ':2: ', 'repet')
+    call expect_error('campo sin nombre en medio', H//'  call response%json(a=1, b, c=2)'//NL//E, ':2: ', 'nombre')
+    call expect_error('estado fuera de response', H//'  t = to_json(json(a=1, 201))'//NL//E, ':2: ', 'nombre')
+    call expect_error('campo sin valor', H//'  call response%json(a=)'//NL//E, ':2: ', 'valor')
+
     ! type, json
     call expect('extiende la base', in_module('integer :: a'), 'type, extends(json_object_t) :: t')
     call expect('conserva otros atributos', 'module m'//NL//'type, public, json :: t'//NL//'integer :: a'//NL// &

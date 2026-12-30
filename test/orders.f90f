@@ -48,6 +48,7 @@ contains
     call app%post('/pedidos/manual', create_by_hand)
     call app%get('/pedidos', list_orders)
     call app%get('/fijo', fixed)
+    call app%get('/anonimo', anonymous)
   end subroutine register_orders
 
   handler create_order
@@ -86,6 +87,35 @@ contains
   handler fixed
     call response%text('hola')
   end handler fixed
+
+  !> Un objeto sin tipo, con todo lo que puede llevar.
+  handler anonymous
+    type(item_t) :: items(2), one
+    type(item_t), allocatable :: no_items(:), no_item
+    type(string_t) :: tags(2)
+    integer, allocatable :: no_number, no_numbers(:)
+    character(len=:), allocatable :: text, no_text
+    character(len=5) :: fixed_text = 'fijo'
+    real :: single = 0.1
+    integer(int64) :: wide = 9007199254740993_int64
+
+    text = 'ñ "x" '
+    items(1)%nombre = 'a'
+    items(2)%nombre = 'b'
+    one%nombre = 'c'
+    tags(1)%text = 'uno'
+    if (request%method == 'NUNCA') then  ! para que el compilador no sepa que quedan sin asignar
+      no_text = ''
+      allocate (no_number, no_numbers(1), source=1)
+      allocate (no_item, no_items(1), source=one)
+    end if
+    tags(2)%text = ''
+    call response%json(texto=text, fijo=trim(fixed_text), entero=-1, largo=wide, real=1.5_real64, simple=single, &
+                       logico=.true., sinTexto=no_text, sinNumero=no_number, sinLista=no_numbers, sinObjeto=no_item, &
+                       sinObjetos=no_items, numeros=[1, 2], reales=[0.5_real64], logicos=[.true., .false.], &
+                       etiquetas=tags, objeto=one, objetos=items, vacios=items(1:0), &
+                       'con-guion'=json(anidado=json(hondo=size(items)), nada=json()), 202)
+  end handler anonymous
 
   !> Regla de negocio: propaga con try lo que falle más adentro.
   subroutine save_order(pedido, error)
