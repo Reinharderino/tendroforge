@@ -3,7 +3,7 @@
 !> Entrada HTTP del módulo: traduce peticiones al dominio y sus resultados a respuestas.
 module greetings_http
 # 6 "greetings_http.f90"
-  use tendroforge, only: json_object_t, json_t, json_writer_t, error_t, to_text
+  use tendroforge, only: json_object_t, json_t, json_writer_t, error_t, fields_t, to_text
   use tendroforge, only: json_member, json_new
 # 3 "greetings_http.f90f"
   use tendroforge, only: app_t, error_t, html_escape, pair_list_t
@@ -17,6 +17,7 @@ module greetings_http
     character(len=:), allocatable :: name
   contains
     procedure :: from_json => name_t_from_json
+    procedure :: from_fields => name_t_from_fields
     procedure :: write_json => name_t_write_json
   end type name_t
 # 12 "greetings_http.f90f"
@@ -27,7 +28,7 @@ module greetings_http
   character(len=*), parameter :: PAGE_END = '</main></html>'
 
 contains
-# 31 "greetings_http.f90"
+# 32 "greetings_http.f90"
   recursive subroutine name_t_from_json(self, json, node, path, error)
     class(name_t), intent(inout) :: self
     type(json_t), intent(in) :: json
@@ -38,6 +39,13 @@ contains
     if (allocated(error)) return
     call json%read_text(node, path, 'name', self%name, error, .true.)
   end subroutine name_t_from_json
+
+  subroutine name_t_from_fields(self, fields, error)
+    class(name_t), intent(inout) :: self
+    class(fields_t), intent(in) :: fields
+    type(error_t), allocatable, intent(inout) :: error
+    call fields%read_text('name', self%name, error, .true.)
+  end subroutine name_t_from_fields
 
   recursive subroutine name_t_write_json(self, out)
     class(name_t), intent(in) :: self
@@ -60,7 +68,7 @@ contains
                   request_example='{"name": "Ana"}', response_example='{"message": "Hola, Ana"}')
   end subroutine register_greetings
 
-# 64 "greetings_http.f90"
+# 72 "greetings_http.f90"
   subroutine show_form(request, response)
     use tendroforge, only: request_t, response_t
     type(request_t), intent(in) :: request
@@ -69,13 +77,13 @@ contains
     call response%html(PAGE_START//'<h1>Hola desde Fortran</h1>'// &
       '<form method="post"><label>Tu nombre <input name="name" required maxlength="80"></label> '// &
       '<button>Saludar</button></form>'//PAGE_END)
-# 73 "greetings_http.f90"
+# 81 "greetings_http.f90"
     if (len(request%path) < 0) return
   end subroutine show_form
 # 35 "greetings_http.f90f"
 
   !> Sin try: el error se muestra en la misma página y no como JSON.
-# 79 "greetings_http.f90"
+# 87 "greetings_http.f90"
   subroutine submit_form(request, response)
     use tendroforge, only: request_t, response_t
     type(request_t), intent(in) :: request
@@ -97,11 +105,11 @@ contains
     else
       call response%html(PAGE_START//'<h1>'//html_escape(greeting)//'</h1>'//PAGE_END)
     end if
-# 101 "greetings_http.f90"
+# 109 "greetings_http.f90"
   end subroutine submit_form
 # 55 "greetings_http.f90f"
 
-# 105 "greetings_http.f90"
+# 113 "greetings_http.f90"
   subroutine show_greeting(request, response)
     use tendroforge, only: request_t, response_t
     type(request_t), intent(in) :: request
@@ -125,12 +133,12 @@ contains
 # 60 "greetings_http.f90f"
     call response%json(json_new(json_member('message', greeting)))
 # 61 "greetings_http.f90f"
-# 129 "greetings_http.f90"
+# 137 "greetings_http.f90"
   end subroutine show_greeting
 # 62 "greetings_http.f90f"
 
   !> {"name": "Ana"} -> {"message": "Hola, Ana"}
-# 134 "greetings_http.f90"
+# 142 "greetings_http.f90"
   subroutine create_greeting(request, response)
     use tendroforge, only: request_t, response_t
     type(request_t), intent(in) :: request
@@ -168,7 +176,7 @@ contains
 # 70 "greetings_http.f90f"
     call response%json(json_new(json_member('message', greeting)))
 # 71 "greetings_http.f90f"
-# 172 "greetings_http.f90"
+# 180 "greetings_http.f90"
   end subroutine create_greeting
 # 72 "greetings_http.f90f"
 

@@ -18,6 +18,7 @@
 module tendroforge_json
   use, intrinsic :: iso_fortran_env, only: int32, int64, real32, real64
   use tendroforge_error, only: error_t, fail
+  use tendroforge_fields, only: fields_t
   use tendroforge_text, only: is_valid_utf8, json_string, real_text, string_t, to_text
   implicit none
   private
@@ -103,6 +104,7 @@ module tendroforge_json
   type, abstract :: json_object_t
   contains
     procedure(from_json_i), deferred :: from_json
+    procedure(from_fields_i), deferred :: from_fields
     procedure(write_json_i), deferred :: write_json
   end type json_object_t
 
@@ -112,6 +114,7 @@ module tendroforge_json
     character(len=:), allocatable :: text
   contains
     procedure :: from_json => value_from_json
+    procedure :: from_fields => value_from_fields
     procedure :: write_json => value_write_json
   end type json_value_t
 
@@ -125,6 +128,13 @@ module tendroforge_json
       character(len=*), intent(in) :: path
       type(error_t), allocatable, intent(inout) :: error
     end subroutine from_json_i
+    !> Desde una fila o un formulario. Solo los campos simples: los objetos y las listas no caben ahí.
+    subroutine from_fields_i(self, fields, error)
+      import :: json_object_t, fields_t, error_t
+      class(json_object_t), intent(inout) :: self
+      class(fields_t), intent(in) :: fields
+      type(error_t), allocatable, intent(inout) :: error
+    end subroutine from_fields_i
     recursive subroutine write_json_i(self, out)
       import :: json_object_t, json_writer_t
       class(json_object_t), intent(in) :: self
@@ -1642,6 +1652,14 @@ contains
     self%text = '{}'
     if (json%size(node) >= 0) call fail(error, 'json.write_only', 'No se puede leer "'//path//'" sin un type json')
   end subroutine value_from_json
+
+  subroutine value_from_fields(self, fields, error)
+    class(json_value_t), intent(inout) :: self
+    class(fields_t), intent(in) :: fields
+    type(error_t), allocatable, intent(inout) :: error
+    self%text = '{}'
+    call fields%mistyped('json', 'un type json', error)
+  end subroutine value_from_fields
 
   recursive subroutine value_write_json(self, out)
     class(json_value_t), intent(in) :: self

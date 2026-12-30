@@ -52,6 +52,41 @@ contains
     call expect('otro objeto no se toca', H//'  a = otro%json()'//NL//E, 'a = otro%json()')
     call expect_error('json con argumentos', H//'  a = request%json(b)'//NL//E, ':2: ', 'argumentos')
 
+    ! request%form() y parámetros
+    call expect('formulario', H//'  datos = request%form()'//NL//E, 'call request%read_form(datos, error=tf_error)')
+    call expect('entero', H//"  id = request%int('id')"//NL//E, "call request%read_int('id', id, error=tf_error)")
+    call expect('entero con defecto, del tipo del destino', H//"  n = request%int('n', 20)"//NL//E, &
+                "read_int('n', n, error=tf_error, default=int(20, kind(n)))")
+    call expect('texto con defecto', H//"  t = request%text('t', 'a, b')"//NL//E, "default='a, b')")
+    call expect('header no se toca', H//"  t = request%header('x')"//NL//E, "t = request%header('x')")
+    call expect_error('parametro sin nombre', H//'  n = request%int()'//NL//E, ':2: ', 'nombre')
+    call expect_error('demasiados argumentos', H//"  n = request%int('n', 1, 2)"//NL//E, ':2: ', 'defecto')
+    call expect_error('form con argumentos', H//'  d = request%form(1)'//NL//E, ':2: ', 'argumentos')
+
+    ! db
+    call expect('lista', H//"  p = db%query('select 1')"//NL//E, 'allocate (p(tf_rows%count()))')
+    call expect('cada fila', H//"  p = db%query('select 1')"//NL//E, 'call p(tf_i)%from_fields(tf_rows, tf_error)')
+    call expect('n parametros', H//"  p = db%query('select $1, $2', f(a, b), 'x')"//NL//E, &
+                "call tf_params%add_value('x')")
+    call expect('destino con componentes', H//"  a%items = db%query(q)"//NL//E, 'allocate (a%items(tf_rows%count()))')
+    call expect('consulta escrita ahi mismo', H//'  p = db%query(from(t)%where(r => r%x > y)%take(3))'//NL//E, &
+                'call tf_query%where(t%x > y)')
+    call expect_error('query a un objeto', H//'  type(item_t) :: p'//NL//"  p = db%query('select 1')"//NL//E, ':3: ', 'db%one')
+    call expect('una fila', H//"  p = db%one('select 1')"//NL//E, 'call p%from_fields(tf_rows, tf_error)')
+    call expect('un valor', H//"  n = db%value('select 1')"//NL//E, 'call tf_rows%read_value(n, tf_error)')
+    call expect('ejecutar', H//"  call db%run('delete from t where id = $1', id)"//NL//E, 'call tf_params%add_value(id)')
+    call expect('filas afectadas', H//"  n = db%run('delete from t')"//NL//E, 'affected=n')
+    call expect('propaga en un procedimiento', 'subroutine f(error)'//NL// &
+                '  type(error_t), allocatable, intent(out) :: error'//NL//"  p = db%query('x')"//NL//'end subroutine'//NL, &
+                'call p(tf_i)%from_fields(tf_rows, error)')
+    call expect('otro componente de db no se toca', H//'  n = db%total'//NL//E, 'n = db%total')
+    call expect_error('sin consulta', H//'  p = db%query()'//NL//E, ':2: ', 'consulta')
+    call expect_error('error en la lambda', H//'  p = db%query(from(t)%donde(1))'//NL//E, ':2: ', 'donde')
+    call expect_error('from con parametros', H//'  p = db%query(from(t), 1)'//NL//E, ':2: ', 'from')
+    call expect_error('db sin donde avisar', "p = db%query('x')"//NL, ':1: ', 'handler')
+    call expect('from_fields del tipo', in_module('integer :: precioTotal'), &
+                "call fields%read_int('precioTotal', self%precioTotal, error, .true.)")
+
     ! json(campo=valor, ...)
     call expect('objeto anonimo', H//'  call response%json(id=p%id, nombre=n)'//NL//E, &
                 "call response%json(json_new(json_member('id', p%id)//json_member('nombre', n)))")

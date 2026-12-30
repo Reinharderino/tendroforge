@@ -3,7 +3,7 @@
 !> Módulo de prueba escrito como lo haría una app: tipos json, handlers y try.
 module orders
 # 6 "orders.f90"
-  use tendroforge, only: json_object_t, json_t, json_writer_t, error_t, to_text
+  use tendroforge, only: json_object_t, json_t, json_writer_t, error_t, fields_t, to_text
   use tendroforge, only: json_member, json_new
 # 3 "orders.f90f"
   use, intrinsic :: iso_fortran_env, only: int64, real64
@@ -18,20 +18,22 @@ module orders
     integer :: cantidad = 1
   contains
     procedure :: from_json => item_t_from_json
+    procedure :: from_fields => item_t_from_fields
     procedure :: write_json => item_t_write_json
   end type item_t
 # 13 "orders.f90f"
 
-# 26 "orders.f90"
+# 27 "orders.f90"
   type, public, extends(json_object_t) :: address_t
     character(len=:), allocatable :: calle
   contains
     procedure :: from_json => address_t_from_json
+    procedure :: from_fields => address_t_from_fields
     procedure :: write_json => address_t_write_json
   end type address_t
 # 17 "orders.f90f"
 
-# 35 "orders.f90"
+# 37 "orders.f90"
   type, extends(json_object_t) :: order_t
     character(len=:), allocatable :: clienteNombre
     character(len=:), allocatable :: nota
@@ -53,22 +55,24 @@ module orders
     logical, allocatable :: marcas(:)
   contains
     procedure :: from_json => order_t_from_json
+    procedure :: from_fields => order_t_from_fields
     procedure :: write_json => order_t_write_json
   end type order_t
 # 37 "orders.f90f"
 
-# 61 "orders.f90"
+# 64 "orders.f90"
   type, extends(json_object_t) :: tree_t
     integer :: valor
     type(tree_t), allocatable :: hijos(:)
   contains
     procedure :: from_json => tree_t_from_json
+    procedure :: from_fields => tree_t_from_fields
     procedure :: write_json => tree_t_write_json
   end type tree_t
 # 42 "orders.f90f"
 
 contains
-# 72 "orders.f90"
+# 76 "orders.f90"
   recursive subroutine item_t_from_json(self, json, node, path, error)
     class(item_t), intent(inout) :: self
     type(json_t), intent(in) :: json
@@ -81,6 +85,15 @@ contains
     self%cantidad = 1
     call json%read_int(node, path, 'cantidad', self%cantidad, error, required=.false.)
   end subroutine item_t_from_json
+
+  subroutine item_t_from_fields(self, fields, error)
+    class(item_t), intent(inout) :: self
+    class(fields_t), intent(in) :: fields
+    type(error_t), allocatable, intent(inout) :: error
+    call fields%read_text('nombre', self%nombre, error, .true.)
+    self%cantidad = 1
+    call fields%read_int('cantidad', self%cantidad, error, .false.)
+  end subroutine item_t_from_fields
 
   recursive subroutine item_t_write_json(self, out)
     class(item_t), intent(in) :: self
@@ -102,6 +115,13 @@ contains
     if (allocated(error)) return
     call json%read_text(node, path, 'calle', self%calle, error, .true.)
   end subroutine address_t_from_json
+
+  subroutine address_t_from_fields(self, fields, error)
+    class(address_t), intent(inout) :: self
+    class(fields_t), intent(in) :: fields
+    type(error_t), allocatable, intent(inout) :: error
+    call fields%read_text('calle', self%calle, error, .true.)
+  end subroutine address_t_from_fields
 
   recursive subroutine address_t_write_json(self, out)
     class(address_t), intent(in) :: self
@@ -169,6 +189,30 @@ contains
     call json%items_real(node, path, 'medidas', self%medidas, error, .false.)
     call json%items_logical(node, path, 'marcas', self%marcas, error, .false.)
   end subroutine order_t_from_json
+
+  subroutine order_t_from_fields(self, fields, error)
+    class(order_t), intent(inout) :: self
+    class(fields_t), intent(in) :: fields
+    type(error_t), allocatable, intent(inout) :: error
+    call fields%read_text('clienteNombre', self%clienteNombre, error, .true.)
+    call fields%read_text('nota', self%nota, error, .false.)
+    call fields%read_int64('numero', self%numero, error, .true.)
+    call fields%read_real('total', self%total, error, .true.)
+    self%pagado = .false.
+    call fields%read_logical('pagado', self%pagado, error, .false.)
+    call fields%optional_int('descuento', self%descuento, error)
+    call fields%optional_int('mesa', self%mesa, error)
+    call fields%optional_real('propina', self%propina, error)
+    call fields%optional_logical('regalo', self%regalo, error)
+    if (allocated(self%facturacion)) deallocate (self%facturacion)
+    if (allocated(self%items)) deallocate (self%items)
+    allocate (self%items(0))
+    if (allocated(self%extras)) deallocate (self%extras)
+    if (allocated(self%etiquetas)) deallocate (self%etiquetas)
+    if (allocated(self%codigos)) deallocate (self%codigos)
+    if (allocated(self%medidas)) deallocate (self%medidas)
+    if (allocated(self%marcas)) deallocate (self%marcas)
+  end subroutine order_t_from_fields
 
   recursive subroutine order_t_write_json(self, out)
     class(order_t), intent(in) :: self
@@ -244,6 +288,14 @@ contains
     end if
   end subroutine tree_t_from_json
 
+  subroutine tree_t_from_fields(self, fields, error)
+    class(tree_t), intent(inout) :: self
+    class(fields_t), intent(in) :: fields
+    type(error_t), allocatable, intent(inout) :: error
+    call fields%read_int('valor', self%valor, error, .true.)
+    if (allocated(self%hijos)) deallocate (self%hijos)
+  end subroutine tree_t_from_fields
+
   recursive subroutine tree_t_write_json(self, out)
     class(tree_t), intent(in) :: self
     type(json_writer_t), intent(inout) :: out
@@ -275,7 +327,7 @@ contains
     call app%get('/anonimo', anonymous)
   end subroutine register_orders
 
-# 279 "orders.f90"
+# 331 "orders.f90"
   subroutine create_order(request, response)
     use tendroforge, only: request_t, response_t
     type(request_t), intent(in) :: request
@@ -310,7 +362,7 @@ contains
     end block
 # 59 "orders.f90f"
     call response%json(pedido, 201)
-# 314 "orders.f90"
+# 366 "orders.f90"
   end subroutine create_order
 # 61 "orders.f90f"
 
@@ -351,7 +403,7 @@ contains
     call respuesta%json(pedido)
   end subroutine create_by_hand
 
-# 355 "orders.f90"
+# 407 "orders.f90"
   subroutine list_orders(request, response)
     use tendroforge, only: request_t, response_t
     type(request_t), intent(in) :: request
@@ -377,24 +429,24 @@ contains
     items(2)%nombre = 'ñ'
     if (allocated(limite)) items(1)%cantidad = limite
     call response%json(items)
-# 381 "orders.f90"
+# 433 "orders.f90"
   end subroutine list_orders
 # 86 "orders.f90f"
 
-# 385 "orders.f90"
+# 437 "orders.f90"
   subroutine fixed(request, response)
     use tendroforge, only: request_t, response_t
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response
 # 88 "orders.f90f"
     call response%text('hola')
-# 392 "orders.f90"
+# 444 "orders.f90"
     if (len(request%path) < 0) return
   end subroutine fixed
 # 90 "orders.f90f"
 
   !> Un objeto sin tipo, con todo lo que puede llevar.
-# 398 "orders.f90"
+# 450 "orders.f90"
   subroutine anonymous(request, response)
     use tendroforge, only: request_t, response_t
     type(request_t), intent(in) :: request
@@ -433,7 +485,7 @@ contains
         items(1:0))//json_member('con-guion', json_new(json_member('anidado', &
         json_new(json_member('hondo', size(items))))//json_member('nada', json_new(''))))), 202)
 # 118 "orders.f90f"
-# 437 "orders.f90"
+# 489 "orders.f90"
   end subroutine anonymous
 # 119 "orders.f90f"
 

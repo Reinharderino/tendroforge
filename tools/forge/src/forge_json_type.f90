@@ -57,7 +57,7 @@ contains
     integer, intent(inout) :: position, line_number
     character(len=:), allocatable, intent(out) :: definition, procedures, message
     integer, intent(out) :: error_line
-    character(len=:), allocatable :: raw, code, field_indent, name, attributes, attribute, reads, writes, word
+    character(len=:), allocatable :: raw, code, field_indent, name, attributes, attribute, reads, writes, plain, word
     integer :: header_line, cursor, colons, fields
     logical :: loops, children
 
@@ -89,6 +89,7 @@ contains
 
     reads = ''
     writes = ''
+    plain = ''
     fields = 0
     loops = .false.
     children = .false.
@@ -112,7 +113,7 @@ contains
         message = 'un type json no lleva contains: solo campos. Pon los procedimientos en el módulo'
         return
       end if
-      call translate_field(code, field_indent, definition, reads, writes, fields, loops, children, message)
+      call translate_field(code, field_indent, definition, reads, writes, plain, fields, loops, children, message)
       if (len(message) > 0) return
     end do
     error_line = header_line
@@ -123,6 +124,7 @@ contains
 
     definition = definition//emit(indent, 'contains')// &
                  emit(indent//'  ', 'procedure :: from_json => '//name//'_from_json')// &
+                 emit(indent//'  ', 'procedure :: from_fields => '//name//'_from_fields')// &
                  emit(indent//'  ', 'procedure :: write_json => '//name//'_write_json')// &
                  emit(indent, 'end type '//name)
 
@@ -137,6 +139,14 @@ contains
     procedures = procedures//emit('    ', 'call json%expect_object(node, path, error)')// &
       emit('    ', 'if (allocated(error)) return')//reads// &
       emit('  ', 'end subroutine '//name//'_from_json')//new_line('a')// &
+      emit('  ', 'subroutine '//name//'_from_fields(self, fields, error)')// &
+      emit('    ', 'class('//name//'), intent(inout) :: self')// &
+      emit('    ', 'class(fields_t), intent(in) :: fields')// &
+      emit('    ', 'type(error_t), allocatable, intent(inout) :: error')
+    ! Un tipo que solo lleva objetos y listas no lee nada de aquí, y sus argumentos quedarían sin usar.
+    if (index(plain, 'call fields%') == 0) procedures = procedures//emit('    ', 'if (allocated(error)) return')// &
+      emit('    ', 'if (same_type_as(fields, self)) return')
+    procedures = procedures//plain//emit('  ', 'end subroutine '//name//'_from_fields')//new_line('a')// &
       emit('  ', 'recursive subroutine '//name//'_write_json(self, out)')// &
       emit('    ', 'class('//name//'), intent(in) :: self')// &
       emit('    ', 'type(json_writer_t), intent(inout) :: out')
@@ -146,9 +156,9 @@ contains
   end subroutine translate_json_type
 
   !> Una declaración, con uno o varios campos.
-  subroutine translate_field(code, indent, definition, reads, writes, fields, loops, children, message)
+  subroutine translate_field(code, indent, definition, reads, writes, plain, fields, loops, children, message)
     character(len=*), intent(in) :: code, indent
-    character(len=:), allocatable, intent(inout) :: definition, reads, writes
+    character(len=:), allocatable, intent(inout) :: definition, reads, writes, plain
     integer, intent(inout) :: fields
     logical, intent(inout) :: loops, children
     character(len=:), allocatable, intent(out) :: message
@@ -222,7 +232,7 @@ contains
 
     subroutine put_field(name)
       character(len=*), intent(in) :: name
-      character(len=:), allocatable :: declaration, required, key
+      character(len=:), allocatable :: declaration, required, key, prepare
 
       fields = fields + 1
       declaration = specification
@@ -238,24 +248,39 @@ contains
       if (kind == 'object') then
         children = .true.
         if (list) loops = .true.
+        if (list) call put_plain_list(name, required)
+        if (.not. list .and. (allocatable_ .or. optional)) plain = plain// &
+          emit('    ', 'if (allocated(self%'//name//')) deallocate (self%'//name//')')
         call put_object(name, required)
       else if (list) then
+        call put_plain_list(name, required)
         reads = reads//emit('    ', 'call json%items_'//list_kind()//'(node, path, '//key//', error, '//required//')')
         writes = writes//emit('    ', 'call out%items_'//list_kind()//'('//key//')')
       else
         if (kind == 'text') then
           reads = reads//emit('    ', 'call json%read_text(node, path, '//key//', error, '//required//')')
+          plain = plain//emit('    ', 'call fields%read_text('//key//', error, '//required//')')
         else if (optional) then
           reads = reads//emit('    ', 'call json%optional_'//kind//'(node, path, '//key//', error)')
+          plain = plain//emit('    ', 'call fields%optional_'//kind//'('//key//', error)')
         else
           ! Si la variable se reutiliza, que no quede el valor de la lectura anterior.
-          if (len(default) > 0) reads = reads//emit('    ', 'self%'//name//' = '//default)
-          if (allocatable_) reads = reads//emit('    ', 'if (.not. allocated(self%'//name//')) allocate (self%'//name//')')
-          reads = reads//emit('    ', 'call json%read_'//kind//'(node, path, '//key//', error, required='//required//')')
+          prepare = ''
+          if (allocatable_) prepare = emit('    ', 'if (.not. allocated(self%'//name//')) allocate (self%'//name//')')
+          if (len(default) > 0) prepare = prepare//emit('    ', 'self%'//name//' = '//default)
+          plain = plain//prepare//emit('    ', 'call fields%read_'//kind//'('//key//', error, '//required//')')
+          reads = reads//prepare//emit('    ', 'call json%read_'//kind//'(node, path, '//key//', error, required='//required//')')
         end if
         writes = writes//emit('    ', 'call out%member_'//kind//'('//key//')')
       end if
     end subroutine put_field
+
+    !> Una lista no cabe en una fila: queda vacía, o sin asignar si es optional, para llenarla aparte.
+    subroutine put_plain_list(name, required)
+      character(len=*), intent(in) :: name, required
+      plain = plain//emit('    ', 'if (allocated(self%'//name//')) deallocate (self%'//name//')')
+      if (required == '.true.') plain = plain//emit('    ', 'allocate (self%'//name//'(0))')
+    end subroutine put_plain_list
 
     function list_kind() result(text)
       character(len=:), allocatable :: text

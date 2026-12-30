@@ -7,8 +7,9 @@ module tendroforge_pages
   use, intrinsic :: iso_fortran_env, only: int64, real64
   use tendroforge_auth, only: csrf_token
   use tendroforge_database, only: result_t
-  use tendroforge_entity, only: count_characters, error_response, parse_integer, parse_real
+  use tendroforge_entity, only: count_characters, error_response
   use tendroforge_error, only: error_t, fail
+  use tendroforge_fields, only: parse_integer, parse_real
   use tendroforge_http, only: request_t, response_t
   use tendroforge_pairs, only: pair_list_t
   use tendroforge_query, only: column_t, query_t, table_t, db_fetch

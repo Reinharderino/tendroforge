@@ -4,10 +4,10 @@
 !> Un campo es un `allocatable`: sin asignar significa NULL (o ausente). Las rutinas de lectura no hacen
 !> nada si `error` ya viene asignado, así se encadenan sin un `if` entre medio y gana el primer error.
 module tendroforge_entity
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use, intrinsic :: iso_fortran_env, only: int64, real64
   use tendroforge_database, only: result_t
   use tendroforge_error, only: error_t, fail
+  use tendroforge_fields, only: parse_integer, parse_real
   use tendroforge_http, only: request_t, response_t
   use tendroforge_json, only: json_t
   use tendroforge_log, only: log_error
@@ -17,7 +17,8 @@ module tendroforge_entity
   private
   public :: read_object, read_field, read_filter, read_page, read_key, load_value, load_timestamp, set_value, json_add
   public :: like_pattern, respond_error
-  public :: count_characters, error_response, parse_integer, parse_real  ! para tendroforge_pages
+  public :: count_characters, error_response  ! para tendroforge_pages
+  public :: iso_timestamp                    ! para tendroforge_rows
 
   character(len=*), parameter :: DIGITS = '0123456789'
 
@@ -374,39 +375,6 @@ contains
     fits = wide >= -int(huge(0), int64) - 1_int64 .and. wide <= int(huge(0), int64)
   end function fits
 
-  !> Dígitos con signo menos opcional: `read` aceptaría "1 2" o "3*4".
-  subroutine parse_integer(text, number, ok)
-    character(len=*), intent(in) :: text
-    integer(int64), intent(out) :: number
-    logical, intent(out) :: ok
-    integer :: status, first
-
-    number = 0
-    first = 1
-    if (len(text) > 1) then
-      if (text(1:1) == '-') first = 2
-    end if
-    ok = len(text) > 0
-    if (ok) ok = verify(text(first:), DIGITS) == 0
-    if (.not. ok) return
-    read (text, *, iostat=status) number
-    ok = status == 0
-  end subroutine parse_integer
-
-  subroutine parse_real(text, number, ok)
-    character(len=*), intent(in) :: text
-    real(real64), intent(out) :: number
-    logical, intent(out) :: ok
-    integer :: status
-    number = 0
-    ! `read` acepta formas como "2*3" o "1,2": antes se exige un solo número.
-    ok = scan(text, DIGITS) > 0 .and. verify(text, DIGITS//'+-.eE') == 0
-    if (.not. ok) return
-    read (text, *, iostat=status) number
-    ok = status == 0
-    if (ok) ok = ieee_is_finite(number)
-  end subroutine parse_real
-
   subroutine bad_query(name, expected, error)
     character(len=*), intent(in) :: name, expected
     type(error_t), allocatable, intent(inout) :: error
@@ -447,16 +415,21 @@ contains
     integer, intent(in) :: row
     character(len=*), intent(in) :: name
     character(len=:), allocatable, intent(out) :: value
+    if (.not. result%is_null(row, name)) value = iso_timestamp(result%as_text(row, name))
+  end subroutine load_timestamp
+
+  pure function iso_timestamp(text) result(value)
+    character(len=*), intent(in) :: text
+    character(len=:), allocatable :: value
     integer :: sign_at
 
-    if (result%is_null(row, name)) return
-    value = result%as_text(row, name)
+    value = text
     if (len(value) < 19) return  ! infinity
     if (value(11:11) /= ' ') return
     value(11:11) = 'T'
     sign_at = scan(value, '+-', back=.true.)
     if (sign_at > 11 .and. len(value) - sign_at == 2) value = value//':00'
-  end subroutine load_timestamp
+  end function iso_timestamp
 
   subroutine load_int(result, row, name, value)
     type(result_t), intent(in) :: result
@@ -623,9 +596,9 @@ contains
     message = error%message
     select case (error%code)
     case ('entity.not_found'); status = 404
-    case ('entity.invalid_query', 'json.invalid', 'json.too_deep'); status = 400
+    case ('entity.invalid_query', 'json.invalid', 'json.too_deep', 'form.invalid'); status = 400
     case ('entity.forbidden'); status = 403
-    case ('json.content_type'); status = 415
+    case ('json.content_type', 'form.content_type'); status = 415
     case ('auth.invalid_credentials'); status = 401
     case ('auth.throttled'); status = 429
     case ('auth.email_taken'); status = 409

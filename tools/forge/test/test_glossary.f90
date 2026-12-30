@@ -1,6 +1,7 @@
 !> docs/GLOSARIO.md es parte del lenguaje: cada palabra tiene su entrada con un ejemplo, no sobran
 !> entradas, y cada bloque ```f90f se traduce (o falla, si es ```f90f error).
 program test_glossary
+  use forge_db, only: DB_WORDS
   use forge_entity, only: ENTITY_WORDS
   use forge_flow, only: FLOW_WORDS
   use forge_json_type, only: JSON_WORDS
@@ -19,7 +20,7 @@ program test_glossary
 contains
 
   subroutine run()
-    character(len=*), parameter :: WORDS = ENTITY_WORDS//' '//QUERY_METHODS//' '//JSON_WORDS//' '//FLOW_WORDS
+    character(len=*), parameter :: WORDS = ENTITY_WORDS//' '//QUERY_METHODS//' '//JSON_WORDS//' '//FLOW_WORDS//' '//DB_WORDS
     character(len=:), allocatable :: text, snapshot, error, word
     type(schema_t) :: schema
     integer :: start, finish

@@ -1,7 +1,7 @@
 # Glosario del lenguaje `.f90f`
 
-Un archivo `.f90f` es Fortran con cuatro extensiones: **handlers** (`handler`, `try`), **tipos JSON** (`type, json`),
-**consultas** (`from(...)%where(...)`) y **entidades** (`entity ... end entity`). `forge build` las traduce a Fortran
+Un archivo `.f90f` es Fortran con cinco extensiones: **handlers** (`handler`, `try`, `request%...()`), **tipos JSON**
+(`type, json`), **base de datos** (`db%query(...)`), **consultas** (`from(...)%where(...)`) y **entidades** (`entity ... end entity`). `forge build` las traduce a Fortran
 antes de compilar; el resto del archivo pasa intacto. Este documento define cada palabra que agregan.
 
 > Las pruebas de `forge` comprueban este archivo: cada palabra del lenguaje debe tener su entrada, no
@@ -10,7 +10,9 @@ antes de compilar; el resto del archivo pasa intacto. Este documento define cada
 - [Índice de palabras](#índice-de-palabras)
 - [Conceptos](#conceptos)
 - [Handlers y errores](#handlers-y-errores)
+- [Parámetros y formularios](#parámetros-y-formularios)
 - [JSON](#json)
+- [Base de datos](#base-de-datos)
 - [Entidades](#entidades): [estructura](#estructura), [operaciones](#operaciones), [acceso](#acceso),
   [listado](#listado), [columnas](#columnas), [auditoría y ganchos](#auditoría-y-ganchos),
   [páginas](#páginas)
@@ -29,8 +31,17 @@ antes de compilar; el resto del archivo pasa intacto. Este documento define cada
 |---|---|---|
 | [`handler`](#handler) | módulo | Una subrutina que atiende una petición |
 | [`try`](#try) | procedimiento | Llama, y si falla responde o propaga el error |
+| [`int`](#int) | petición | Parámetro entero |
+| [`real`](#real) | petición | Parámetro real |
+| [`logical`](#logical) | petición | Parámetro verdadero o falso |
+| [`text`](#text) | petición | Parámetro de texto |
+| [`form`](#form) | petición | Lee un formulario a un tipo |
 | [`json`](#json) | `type`, petición y respuesta | Lee JSON a un tipo, lo escribe, o arma un objeto nuevo |
 | [`optional`](#optional) | campo de `type, json` | El campo puede faltar |
+| [`query`](#query) | `db` | Consulta que llena una lista de objetos |
+| [`one`](#one) | `db` | Consulta que llena un objeto, o responde 404 |
+| [`value`](#value) | `db` | Consulta que da un valor suelto |
+| [`run`](#run) | `db` | Ejecuta un `insert`, `update` o `delete` |
 | [`entity`](#entity) | archivo | Abre el bloque que expone una tabla |
 | [`path`](#path) | entidad | Ruta base de la API |
 | [`list`](#list) | entidad | `GET` de varias filas, por páginas |
@@ -140,6 +151,88 @@ subroutine sin_donde_avisar()
   try call guardar()
 end subroutine sin_donde_avisar
 ```
+
+## Parámetros y formularios
+
+`x = request%int('id')` y sus hermanas buscan el parámetro primero en la ruta (`/productos/{id}`) y después en la query string
+(`?id=3`). Si falla, pasa lo mismo que con [`try`](#try):
+
+| Caso | Responde |
+|---|---|
+| Falta, o vino en blanco, y no hay valor por defecto | 400 |
+| Tiene otra forma, en la query string | 400 |
+| Tiene otra forma, en la ruta | 404: esa dirección no existe |
+
+El segundo argumento es el valor por defecto. Son sentencias completas: no se pueden usar dentro de otra expresión.
+
+#### `int`
+
+Sirve para `integer` y para `integer(int64)`.
+
+```f90f
+handler mostrar
+  integer(int64) :: id
+  integer :: limite
+  id = request%int('id')
+  limite = request%int('limite', 20)
+  call response%json(id=id, limite=limite)
+end handler mostrar
+```
+
+#### `real`
+
+Para `real(real64)`.
+
+```f90f
+handler buscar
+  real(real64) :: maximo
+  maximo = request%real('max', 1000)
+  call response%json(max=maximo)
+end handler buscar
+```
+
+#### `logical`
+
+Acepta `true`, `false`, `1`, `0`, `on` y `off`.
+
+```f90f
+handler listar
+  logical :: activos
+  activos = request%logical('activos', .true.)
+  call response%json(activos=activos)
+end handler listar
+```
+
+#### `text`
+
+Para `character(len=:), allocatable`.
+
+```f90f
+handler buscar
+  character(len=:), allocatable :: texto
+  texto = request%text('q', '')
+  call response%json(q=texto)
+end handler buscar
+```
+
+#### `form`
+
+Lee un formulario HTML a un [`type, json`](#json): el mismo tipo sirve para los dos.
+
+```f90f
+handler guardar
+  type(cliente_t) :: cliente
+  cliente = request%form()
+  try call insertar(cliente)
+  call response%redirect('/clientes')
+end handler guardar
+```
+
+- El `name` de cada `<input>` es el nombre del campo.
+- Un campo en blanco es como uno que falta: usa su valor por defecto, queda sin asignar si es `optional`, o responde 422.
+- Una casilla sin marcar no se envía: decláralo `logical :: acepta = .false.`.
+- Los objetos y las listas del tipo no se llenan desde un formulario.
+- Para mostrar el error en la misma página en vez de responder JSON, usa `call request%read_form(cliente, error)`.
 
 ## JSON
 
@@ -258,6 +351,87 @@ end module clientes
 
 No hace falta escribir `allocatable`: `optional` lo implica. No se combina con un valor por defecto, que ya hace optativo al campo
 (pero no admite `null`).
+
+## Base de datos
+
+`db%` ejecuta SQL y llena variables. Lo que sigue al texto son los valores de `$1`, `$2`..., todos los que hagan falta: viajan como
+parámetros, así que no hay dónde inyectar. Uno sin asignar va como `NULL`. Si algo falla, pasa lo mismo que con [`try`](#try).
+
+Los objetos son de un [`type, json`](#json), y cada columna llena el campo de su nombre:
+
+- `precio_total` llena el campo `precioTotal`, y también `precio_total`.
+- Las columnas sin campo se ignoran.
+- Un campo obligatorio sin columna, o con `NULL`, es un error del programa: responde 500 y el log dice cuál. Si puede ser `NULL`,
+  declara el campo `optional`.
+- Un `timestamptz` llega a un campo de texto en formato RFC 3339.
+- Los objetos y las listas del tipo no salen de una fila: la lista queda vacía, para llenarla con otra consulta.
+
+#### `query`
+
+Llena una lista. Sin filas, queda vacía.
+
+```f90f
+handler listar
+  type(producto_t), allocatable :: productos(:)
+  productos = db%query('select * from productos where precio <= $1 and activo = $2 order by nombre', maximo, .true.)
+  call response%json(productos)
+end handler listar
+```
+
+En vez de SQL admite una [consulta](#consultas), escrita ahí mismo o en un `query_t`:
+
+```f90f
+handler baratos
+  type(producto_t), allocatable :: baratos(:)
+  baratos = db%query(from(productos)%where(p => p%precio <= maximo)%order_by(p => p%nombre)%take(20))
+  call response%json(baratos)
+end handler baratos
+```
+
+#### `one`
+
+Llena un objeto con la primera fila. Sin filas, responde 404. Si no encontrar nada es normal, usa `query` y mira el largo de la lista.
+
+```f90f
+handler pedido
+  type(pedido_t) :: pedido
+  integer(int64) :: id
+  id = request%int('id')
+  pedido = db%one('select id, cliente from pedidos where id = $1', id)
+  pedido%items = db%query('select nombre, cantidad from items where pedido_id = $1', id)
+  call response%json(pedido)
+end handler pedido
+```
+
+#### `value`
+
+La primera columna de la primera fila, a un `integer`, `integer(int64)`, `real(real64)`, `logical` o texto. Un `NULL` deja el texto sin
+asignar, y para los demás es un error: usa `coalesce`.
+
+```f90f
+handler contar
+  integer :: total
+  total = db%value('select count(*) from productos where activo = $1', .true.)
+  call response%json(total=total)
+end handler contar
+```
+
+#### `run`
+
+Ejecuta sin leer filas. Con `call` solo ejecuta; asignado a un `integer`, dice cuántas filas cambió.
+
+```f90f
+subroutine archivar(dias, cambiados, error)
+  integer, intent(in) :: dias
+  integer, intent(out) :: cambiados
+  type(error_t), allocatable, intent(out) :: error
+  cambiados = db%run('update pedidos set archivado = true where creado < now() - make_interval(days => $1)', dias)
+  call db%run('insert into historial(evento) values ($1)', 'archivado')
+end subroutine archivar
+```
+
+Para que varias sentencias valgan juntas, van entre `try call db_begin()` y `try call db_commit()`. Si algo falla en medio, se revierte
+todo.
 
 ## Entidades
 
@@ -771,7 +945,7 @@ end entity
 ## Consultas
 
 Una consulta es una asignación cuyo lado derecho empieza con `from(...)`. El destino es una variable `type(query_t)`,
-que después se ejecuta con `db_fetch(q, result, error)`. Los valores son variables Fortran corrientes y viajan como
+que después se ejecuta con [`db%query(q)`](#query) o con `db_fetch(q, result, error)`. Los valores son variables Fortran corrientes y viajan como
 parámetros SQL: no hay texto donde inyectar.
 
 ```f90f
@@ -876,12 +1050,12 @@ esté en ella, como los de tus reglas, responde 422 con su mensaje:
 
 | Estado | Cuándo |
 |---|---|
-| 400 | JSON mal formado, o `limit`, `offset` o un filtro inválido |
+| 400 | JSON o formulario mal formado, o un parámetro que falta o no vale (`limit`, `offset`, un filtro...) |
 | 401, 403 | Sin sesión, credenciales incorrectas, o sin permiso; también un gancho que falla con `entity.forbidden` |
 | 404 | No existe, o el id no tiene la forma de la clave |
 | 405 | Operación que la entidad no declara |
 | 409 | Valor repetido (`UNIQUE`), referencia inexistente, fila en uso, o un email ya registrado |
-| 415 | Falta `Content-Type: application/json` |
+| 415 | El cuerpo no es `application/json`, o no es un formulario |
 | 422 | Campo faltante, de otro tipo, demasiado largo o que no se puede escribir; un `CHECK`; una regla propia |
 | 429 | Demasiados intentos de login |
 | 503 | La base no responde o tardó demasiado |
@@ -935,7 +1109,10 @@ intento     = "try" "call" procedimiento [ "(" argumentos ")" ]
 objeto      = "json" "(" [ clave "=" expresion { "," clave "=" expresion } ] ")"
 respuesta   = "response" "%" "json" "(" clave "=" expresion { "," clave "=" expresion } [ "," estado ] ")"
 clave       = nombre | texto
-lectura     = destino "=" "request" "%" "json" "(" ")"
+lectura     = destino "=" "request" "%" ( "json" | "form" ) "(" ")"
+            | destino "=" "request" "%" ( "int" | "real" | "logical" | "text" ) "(" nombre [ "," por_defecto ] ")"
+base        = destino "=" "db" "%" ( "query" | "one" | "value" | "run" ) "(" fuente { "," parametro } ")"
+            | "call" "db" "%" "run" "(" sql { "," parametro } ")"
 tipo_json   = "type" "," "json" [ "," ("public" | "private") ] "::" nombre NL { campo NL } "end" "type" [nombre]
 campo       = tipo { "," ("allocatable" | "optional") } "::" nombre [ "(:)" | "=" valor ] { "," nombre [ ... ] }
 

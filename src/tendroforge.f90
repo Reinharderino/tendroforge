@@ -20,6 +20,7 @@ module tendroforge
                                 read_filter, read_key, &
                                 read_object, read_page, respond_error, set_value
   use tendroforge_error, only: error_t, fail
+  use tendroforge_fields, only: fields_t
   use tendroforge_health, only: add_readiness_check, register_health
   use tendroforge_http, only: request_t, response_t
   use tendroforge_json, only: json_member, json_new, json_object_t, json_parse, json_t, json_value_t, json_writer_t, to_json
@@ -33,6 +34,7 @@ module tendroforge
                                db_update, ilike, is_not_null, is_null, like, operator(==), operator(/=), &
                                operator(<), operator(<=), operator(>), operator(>=), operator(.and.), &
                                operator(.or.), operator(.not.)
+  use tendroforge_rows, only: rows_t
   use tendroforge_server, only: run_server
   use tendroforge_text, only: html_escape, json_string, string_t, to_text
   implicit none

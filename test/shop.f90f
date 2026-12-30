@@ -1,0 +1,194 @@
+!> Módulo de prueba escrito como lo haría una app: db%, request%form() y parámetros con tipo.
+module shop
+  use, intrinsic :: iso_fortran_env, only: int64, real64
+  use tendroforge
+  implicit none
+  private
+  public :: register_shop
+
+  type, extends(table_t) :: articles_t
+    type(column_t) :: id, nombre, precio_total
+  end type articles_t
+
+  type, json :: article_t
+    integer(int64) :: id
+    character(len=:), allocatable :: nombre
+    real(real64) :: precioTotal
+    logical :: activo = .true.
+    integer, optional :: stock
+    character(len=:), allocatable, optional :: creado
+    character(len=:), allocatable, optional :: noExiste
+  end type article_t
+
+  type, json :: order_t
+    integer :: id
+    type(article_t), allocatable :: articulos(:)
+    type(article_t), optional :: destacado
+    integer, allocatable, optional :: codigos(:)
+  end type order_t
+
+  type, json :: form_t
+    character(len=:), allocatable :: nombre
+    integer :: edad
+    real(real64) :: peso = 1.5_real64
+    logical :: acepta = .false.
+    character(len=:), allocatable, optional :: nota
+    integer, optional :: hijos
+  end type form_t
+
+  type, json :: only_lists_t
+    integer, allocatable :: codigos(:)
+  end type only_lists_t
+
+  type(articles_t), save :: articles
+
+contains
+
+  subroutine register_shop(app)
+    type(app_t), intent(inout) :: app
+    call articles%init('articulos')
+    articles%id = articles%column('id')
+    articles%nombre = articles%column('nombre')
+    articles%precio_total = articles%column('precio_total')
+    call app%get('/articulos', list_articles)
+    call app%get('/articulos/{id}', show_article)
+    call app%get('/baratos', cheap)
+    call app%get('/baratos-query', cheap_query)
+    call app%get('/resumen', summary)
+    call app%get('/malas/{caso}', wrong)
+    call app%get('/pedido', with_items)
+    call app%post('/formulario', submit)
+    call app%get('/parametros/{id}', parameters)
+    call app%post('/ajuste', adjust)
+  end subroutine register_shop
+
+  handler list_articles
+    type(article_t), allocatable :: found(:)
+    character(len=:), allocatable :: nothing
+
+    if (request%method == 'NUNCA') nothing = ''  ! para que el compilador no sepa que queda sin asignar
+    found = db%query('select *, creado_en as creado from articulos where $1::text is null or nombre = $1 order by id', &
+                     nothing)
+    call response%json(found)
+  end handler list_articles
+
+  handler show_article
+    type(article_t) :: found
+    integer(int64) :: id
+
+    id = request%int('id')
+    found = db%one('select id, nombre, precio_total from articulos where id = $1', id)
+    call response%json(found)
+  end handler show_article
+
+  handler cheap
+    type(article_t), allocatable :: found(:)
+    real(real64) :: maximum
+    integer :: limit
+
+    maximum = request%real('max', 1000)
+    limit = request%int('limite', 10)
+    found = db%query(from(articles)%where(p => p%precio_total <= maximum)%order_by(p => p%id, descending)%take(limit))
+    call response%json(articulos=found, total=size(found))
+  end handler cheap
+
+  handler cheap_query
+    type(article_t), allocatable :: found(:)
+    type(query_t) :: q
+
+    q = from(articles)%where(p => p%precio_total <= 1000.0_real64)%order_by(p => p%id)
+    found = db%query(q)
+    call response%json(found)
+  end handler cheap_query
+
+  handler summary
+    integer :: total
+    integer(int64) :: wide
+    real(real64) :: average
+    logical :: any_active
+    character(len=:), allocatable :: first, missing_text
+
+    total = db%value('select count(*) from articulos')
+    wide = db%value('select 9007199254740993')
+    average = db%value('select avg(precio_total) from articulos')
+    any_active = db%value('select bool_or(activo) from articulos')
+    first = db%value('select nombre from articulos order by id')
+    missing_text = db%value('select null::text')
+    call response%json(total=total, largo=wide, promedio=average, activo=any_active, primero=first, nada=missing_text)
+  end handler summary
+
+  handler wrong
+    type(article_t) :: article
+    type(only_lists_t) :: lists
+    integer :: number
+
+    number = 0
+    select case (request%param('caso'))
+    case ('sin-columna')
+      article = db%one('select 1 as id')
+    case ('nulo')
+      article = db%one("select 1 as id, null as nombre, 1 as precio_total")
+    case ('tipo')
+      article = db%one("select 'x' as id, 'a' as nombre, 1 as precio_total")
+    case ('valor-nulo')
+      number = db%value('select null::int')
+    case ('sql')
+      call db%run('select no_existe')
+    case ('vacio')
+      number = db%value('select id from articulos where id = -1')
+    case ('listas')
+      lists = db%one('select 1')
+      number = size(lists%codigos)
+    end select
+    call response%json(numero=number)
+  end handler wrong
+
+  !> La cabecera y sus líneas, dentro de un bucle: cada vuelta reutiliza las variables.
+  handler with_items
+    type(order_t) :: order
+    integer :: i
+
+    do i = 1, 3
+      order = db%one('select $1::int as id', i)
+      order%articulos = db%query('select id, nombre, precio_total from articulos where id <= $1 order by id', i)
+    end do
+    call response%json(order)
+  end handler with_items
+
+  handler submit
+    type(form_t) :: form
+    form = request%form()
+    call response%json(form)
+  end handler submit
+
+  handler parameters
+    integer :: id
+    logical :: active
+    character(len=:), allocatable :: text
+
+    id = request%int('id')
+    active = request%logical('activo', .true.)
+    text = request%text('q')
+    call response%json(id=id, activo=active, q=text)
+  end handler parameters
+
+  !> Un procedimiento con `error`, dentro de una transacción.
+  handler adjust
+    integer :: changed
+    try call db_begin()
+    try call raise_prices(10, changed)
+    try call db_commit()
+    call response%json(cambiados=changed)
+  end handler adjust
+
+  subroutine raise_prices(amount, changed, error)
+    integer, intent(in) :: amount
+    integer, intent(out) :: changed
+    type(error_t), allocatable, intent(out) :: error
+
+    changed = 0
+    changed = db%run('update articulos set precio_total = precio_total + $1 where activo = $2', amount, .true.)
+    call db%run("insert into articulos(id, nombre, precio_total) values (1, 'repetido', 0)")
+  end subroutine raise_prices
+
+end module shop

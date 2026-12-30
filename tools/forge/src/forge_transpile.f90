@@ -4,15 +4,17 @@
 !> - `q = from(tabla)%where(p => ...)` (forge_query);
 !> - `type, json :: nombre` (forge_json_type);
 !> - `json(campo=valor, ...)` (forge_json_value);
-!> - `handler`, `try call` y `x = request%json()` (forge_flow).
+!> - `handler`, `try call`, `x = request%json()` y sus hermanas (forge_flow);
+!> - `x = db%query(...)` y sus hermanas (forge_db).
 !>
 !> El significado de cada palabra está en docs/GLOSARIO.md.
 !>
 !> En un .f90f, `from` está reservado: `a = from(b)` siempre es una consulta.
 module forge_transpile
+  use forge_db, only: is_db, translate_db
   use forge_entity, only: is_entity, translate_entity
-  use forge_flow, only: close_handler, context_t, is_handler, is_json_read, is_try, open_handler, track_context, &
-                        translate_json_read, translate_try
+  use forge_flow, only: close_handler, context_t, is_handler, is_request_read, is_try, open_handler, track_context, &
+                        translate_request_read, translate_try
   use forge_json_type, only: has_json_type, is_json_type, translate_json_type
   use forge_json_value, only: has_json_value, rewrite_json_values
   use forge_query, only: is_query, translate_query
@@ -113,8 +115,12 @@ contains
         call translate_try(code, indent, context, generated, message)
         if (fails()) return
         call add_at_source()
-      else if (is_json_read(code, context)) then
-        call translate_json_read(code, indent, context, generated, message)
+      else if (is_db(code)) then
+        call translate_db(code, indent, context, generated, message)
+        if (fails()) return
+        call add_at_source()
+      else if (is_request_read(code, context)) then
+        call translate_request_read(code, indent, context, generated, message)
         if (fails()) return
         call add_at_source()
       else
@@ -212,7 +218,7 @@ contains
     !> Lo que nombra el código generado. Repetir un `use` que ya está es válido en Fortran.
     subroutine add_imports()
       generated = ''
-      if (json_types) generated = '  use tendroforge, only: json_object_t, json_t, json_writer_t, error_t, to_text'//NL
+      if (json_types) generated = '  use tendroforge, only: json_object_t, json_t, json_writer_t, error_t, fields_t, to_text'//NL
       if (json_values) generated = generated//'  use tendroforge, only: json_member, json_new'//NL
       if (len(generated) > 0) call add_generated()
     end subroutine add_imports

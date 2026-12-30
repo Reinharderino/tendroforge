@@ -1,7 +1,9 @@
 !> Petición y respuesta HTTP, independientes del servidor que las transporta.
 module tendroforge_http
-  use, intrinsic :: iso_fortran_env, only: int64
+  use, intrinsic :: iso_fortran_env, only: int64, real64
   use tendroforge_error, only: error_t, fail
+  use tendroforge_fields, only: fields_t, parse_int, parse_integer, parse_logical, parse_real, FIELD_ABSENT, &
+                                FIELD_NULL, FIELD_PRESENT
   use tendroforge_json, only: json_object_t, json_parse, json_t, to_json
   use tendroforge_pairs, only: pair_list_t
   use tendroforge_text, only: json_string, to_lower, to_text
@@ -33,13 +35,31 @@ module tendroforge_http
     procedure :: header => request_header
     procedure :: param => request_param
     procedure :: cookie => request_cookie
-    procedure :: read_form
+    !> A un `type, json`, o a una lista de pares.
+    generic :: read_form => read_form_pairs, read_form_object
+    procedure, private :: read_form_pairs
+    procedure, private :: read_form_object
+    !> Un parámetro de la ruta o, si no está ahí, de la query string.
+    generic :: read_int => read_param_int, read_param_int64
+    procedure :: read_real => read_param_real
+    procedure :: read_logical => read_param_logical
+    procedure :: read_text => read_param_text
+    procedure, private :: read_param_int
+    procedure, private :: read_param_int64
     !> A un `type, json`, o a un json_t para leer campos sueltos.
     generic :: read_json => read_json_tree, read_json_object
     procedure, private :: read_json_tree
     procedure, private :: read_json_object
     procedure, private :: media_type
   end type request_t
+
+  type, extends(fields_t) :: form_fields_t
+    type(pair_list_t) :: form
+  contains
+    procedure :: lookup => form_lookup
+    procedure :: missing => form_missing
+    procedure :: mistyped => form_mistyped
+  end type form_fields_t
 
   type :: response_t
     integer :: status = 200
@@ -136,7 +156,7 @@ contains
   end function request_cookie
 
   !> Lee un formulario HTML. `ok` es falso si el tipo de contenido o la codificación no valen.
-  subroutine read_form(self, form, ok)
+  subroutine read_form_pairs(self, form, ok)
     class(request_t), intent(in) :: self
     type(pair_list_t), intent(out) :: form
     logical, intent(out) :: ok
@@ -145,7 +165,170 @@ contains
     content_type = self%media_type()
     ok = content_type == FORM_TYPE .and. len(content_type) == len(FORM_TYPE)
     if (ok) call parse_form(self%body, form, ok)
-  end subroutine read_form
+  end subroutine read_form_pairs
+
+  !> `error` vuelve con form.content_type (415), form.invalid (400), o entity.* si un campo no vale (422).
+  subroutine read_form_object(self, object, error)
+    class(request_t), intent(in) :: self
+    class(json_object_t), intent(inout) :: object
+    type(error_t), allocatable, intent(out) :: error
+    type(form_fields_t) :: fields
+    character(len=:), allocatable :: content_type
+    logical :: ok
+
+    content_type = self%media_type()
+    if (content_type /= FORM_TYPE .or. len(content_type) /= len(FORM_TYPE)) then
+      call fail(error, 'form.content_type', 'Se esperaba un formulario')
+      return
+    end if
+    call parse_form(self%body, fields%form, ok)
+    if (ok) then
+      call object%from_fields(fields, error)
+    else
+      call fail(error, 'form.invalid', 'El formulario está mal codificado')
+    end if
+  end subroutine read_form_object
+
+  !> Un campo vacío es lo mismo que uno sin valor: HTML no tiene otra forma de decirlo.
+  subroutine form_lookup(self, name, text, state)
+    class(form_fields_t), intent(in) :: self
+    character(len=*), intent(in) :: name
+    character(len=:), allocatable, intent(out) :: text
+    integer, intent(out) :: state
+    text = self%form%get(name)
+    state = FIELD_PRESENT
+    if (len(text) == 0) state = FIELD_NULL
+    if (.not. self%form%has(name)) state = FIELD_ABSENT
+  end subroutine form_lookup
+
+  subroutine form_missing(self, name, state, error)
+    class(form_fields_t), intent(in) :: self
+    character(len=*), intent(in) :: name
+    integer, intent(in) :: state
+    type(error_t), allocatable, intent(inout) :: error
+    if (state == FIELD_ABSENT .and. self%form%count() == 0) then
+      call fail(error, 'entity.required', 'El formulario llegó vacío; falta "'//name//'"')
+    else
+      call fail(error, 'entity.required', 'Falta completar "'//name//'"')
+    end if
+  end subroutine form_missing
+
+  subroutine form_mistyped(self, name, expected, error)
+    class(form_fields_t), intent(in) :: self
+    character(len=*), intent(in) :: name, expected
+    type(error_t), allocatable, intent(inout) :: error
+    if (self%form%has(name)) call fail(error, 'entity.invalid', '"'//name//'" debe ser '//expected)
+  end subroutine form_mistyped
+
+  ! ---- Parámetros con tipo ----
+
+  !> Busca en la ruta y después en la query string. Un parámetro en blanco cuenta como ausente.
+  logical function has_param(request, name, text, may_be_absent, error)
+    class(request_t), intent(in) :: request
+    character(len=*), intent(in) :: name
+    character(len=:), allocatable, intent(out) :: text
+    logical, intent(in) :: may_be_absent
+    type(error_t), allocatable, intent(inout) :: error
+    if (request%params%has(name)) then
+      text = request%params%get(name)
+    else
+      text = request%query%get(name)
+    end if
+    has_param = len(text) > 0
+    if (.not. has_param .and. .not. may_be_absent) then
+      call fail(error, 'entity.invalid_query', 'Falta el parámetro "'//name//'"')
+    end if
+  end function has_param
+
+  !> En la ruta, un valor con otra forma es una dirección que no existe (404); en la query, un error (400).
+  subroutine bad_param(request, name, expected, error)
+    class(request_t), intent(in) :: request
+    character(len=*), intent(in) :: name, expected
+    type(error_t), allocatable, intent(inout) :: error
+    if (request%params%has(name)) then
+      call fail(error, 'entity.not_found', 'El recurso no existe')
+    else
+      call fail(error, 'entity.invalid_query', 'El parámetro "'//name//'" debe ser '//expected)
+    end if
+  end subroutine bad_param
+
+  subroutine read_param_int(self, name, value, error, default)
+    class(request_t), intent(in) :: self
+    character(len=*), intent(in) :: name
+    integer, intent(out) :: value
+    type(error_t), allocatable, intent(out) :: error
+    integer, intent(in), optional :: default
+    character(len=:), allocatable :: text
+    logical :: ok
+    value = 0
+    if (.not. has_param(self, name, text, present(default), error)) then
+      if (present(default)) value = default
+      return
+    end if
+    call parse_int(text, value, ok)
+    if (.not. ok) call bad_param(self, name, 'un entero', error)
+  end subroutine read_param_int
+
+  subroutine read_param_int64(self, name, value, error, default)
+    class(request_t), intent(in) :: self
+    character(len=*), intent(in) :: name
+    integer(int64), intent(out) :: value
+    type(error_t), allocatable, intent(out) :: error
+    integer(int64), intent(in), optional :: default
+    character(len=:), allocatable :: text
+    logical :: ok
+    value = 0
+    if (.not. has_param(self, name, text, present(default), error)) then
+      if (present(default)) value = default
+      return
+    end if
+    call parse_integer(text, value, ok)
+    if (.not. ok) call bad_param(self, name, 'un entero', error)
+  end subroutine read_param_int64
+
+  subroutine read_param_real(self, name, value, error, default)
+    class(request_t), intent(in) :: self
+    character(len=*), intent(in) :: name
+    real(real64), intent(out) :: value
+    type(error_t), allocatable, intent(out) :: error
+    real(real64), intent(in), optional :: default
+    character(len=:), allocatable :: text
+    logical :: ok
+    value = 0
+    if (.not. has_param(self, name, text, present(default), error)) then
+      if (present(default)) value = default
+      return
+    end if
+    call parse_real(text, value, ok)
+    if (.not. ok) call bad_param(self, name, 'un número', error)
+  end subroutine read_param_real
+
+  subroutine read_param_logical(self, name, value, error, default)
+    class(request_t), intent(in) :: self
+    character(len=*), intent(in) :: name
+    logical, intent(out) :: value
+    type(error_t), allocatable, intent(out) :: error
+    logical, intent(in), optional :: default
+    character(len=:), allocatable :: text
+    logical :: ok
+    value = .false.
+    if (.not. has_param(self, name, text, present(default), error)) then
+      if (present(default)) value = default
+      return
+    end if
+    call parse_logical(text, value, ok)
+    if (.not. ok) call bad_param(self, name, 'true o false', error)
+  end subroutine read_param_logical
+
+  subroutine read_param_text(self, name, value, error, default)
+    class(request_t), intent(in) :: self
+    character(len=*), intent(in) :: name
+    character(len=:), allocatable, intent(out) :: value
+    type(error_t), allocatable, intent(out) :: error
+    character(len=*), intent(in), optional :: default
+    if (has_param(self, name, value, present(default), error)) return
+    if (present(default)) value = default
+  end subroutine read_param_text
 
   !> Lee un cuerpo JSON. `error` vuelve con `json.content_type` (responde 415) o con `json.invalid` o
   !> `json.too_deep` (responde 400).

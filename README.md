@@ -128,6 +128,8 @@ call response%json(id=pedido%id, estado='creado', cliente=json(nombre=n, activo=
 "/items/1/nombre"`. También hay `json_parse(texto, pedido, error)` y `to_json(pedido)`. Todas las reglas están en el
 [glosario](docs/GLOSARIO.md#json).
 
+Un formulario HTML se lee igual: `cliente = request%form()`.
+
 Para leer campos sueltos sin declarar un tipo, `request%read_json(doc)` con `type(json_t) :: doc`, y JSON Pointer (RFC 6901):
 
 ```fortran
@@ -273,22 +275,21 @@ locales, y abriría la API a cualquiera que los use.
 call use_database(app, config)   ! en main, solo actúa si DATABASE_URL está definida
 
 handler buscar
-  type(sql_params_t) :: params
-  type(result_t) :: result
-  type(producto_t) :: producto        ! un type, json
+  type(producto_t) :: producto                         ! un type, json
+  type(producto_t), allocatable :: parecidos(:)
+  integer(int64) :: id
 
-  call params%add(request%param('id'))
-  try call db_query('select nombre from productos where id = $1', params, result)
-  if (result%rows() == 0) then
-    call response%problem(404, 'No existe')
-    return
-  end if
-  producto%nombre = result%as_text(1, 'nombre')
-  call response%json(producto)
+  id = request%int('id')                               ! de la ruta o la query string
+  producto = db%one('select * from productos where id = $1', id)          ! si no existe, 404
+  parecidos = db%query('select * from productos where categoria_id = $1 and id <> $2 limit 5', &
+                       producto%categoriaId, id)
+  call response%json(producto=producto, parecidos=parecidos)
 end handler buscar
 ```
 
-- Los valores van en `sql_params_t`, nunca concatenados en el SQL.
+- `db%query` llena listas, `db%one` un objeto, `db%value` un valor suelto y `db%run` ejecuta. Los valores van como argumentos y
+  viajan como parámetros, nunca concatenados en el SQL ([glosario](docs/GLOSARIO.md#base-de-datos)). En un `.f90` corriente,
+  `db_query` con `sql_params_t`.
 - Para consultas de una tabla, prefiere el query builder: no deja texto donde concatenar.
 
 ```fortran
