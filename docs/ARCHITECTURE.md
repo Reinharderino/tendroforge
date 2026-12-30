@@ -9,12 +9,15 @@
 | `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
 | `src/data/` | PostgreSQL y query builder. `tendroforge_pg.c` es la frontera con libpq |
 | `src/admin/` | Sincronización de permisos y rol admin (`use_admin`) y el panel `/admin` (`use_admin_panel`), en HTML sin JavaScript |
+| `src/pages/` | Lo que comparten las páginas HTML generadas: marco, formularios, selectores y navegación |
 | `src/auth/` | Usuarios, sesiones, permisos y OIDC. Fronteras en C: `tendroforge_crypto.c` (libargon2, OpenSSL) y `tendroforge_fetch.c` (libcurl) |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
 | `test/`, `scripts/` | Pruebas unitarias y `check.sh` |
 | `tools/e2e/` | Pruebas de punta a punta en Fortran: arnés de procesos y sockets (shim POSIX mínimo) y un proveedor OIDC falso |
-| `tools/forge/` | CLI `forge`: `transpile` convierte `.f90f` en `.f90`. Paquete fpm aparte, sin dependencias |
+| `tools/forge/` | CLI `forge`: `schema` lee la base y `build` convierte `.f90f` en `.f90`. Paquete fpm aparte |
+| `docs/GLOSARIO.md` | Definición de cada palabra del lenguaje `.f90f`. Las pruebas de `forge` exigen que esté completo |
+| `docs/wiki/` | Páginas de la wiki de GitHub: aquí se editan, y las mismas pruebas traducen sus ejemplos |
 | `assets/` | Fuentes (Fraunces y Martian Mono, licencia OFL) y `tf.css`, el tema de las páginas del framework |
 | `deploy/` | Kubernetes y ECS |
 
@@ -55,6 +58,28 @@ primer hijo, hermano siguiente) y en un único texto con las cadenas ya decodifi
 más que el JSON original. Las claves duplicadas se detectan al cerrar cada objeto ordenando sus claves
 (merge sort, n log n): compararlas todas contra todas sería cuadrático, y 1 MB alcanza para unas 170 mil
 claves. El acceso es con JSON Pointer.
+
+Los `type, json` extienden `json_object_t`: `forge build` escribe su `from_json` y su `write_json`, porque Fortran no puede
+recorrer los campos de un tipo en ejecución. Bajan por nodos del árbol y no por punteros: con punteros, leer una lista de n
+elementos costaría n². `json_writer_t` crece al doble por la misma razón.
+
+`json(a=x)` se traduce a una expresión, `json_new(json_member('a', x))`. `json_member` recibe `class(*), optional, value(..)`: así una
+sola función acepta cualquier tipo, escalar o lista, y un `allocatable` sin asignar llega como ausente y sale `null`.
+
+## Contratos
+
+`forge build` hace dos pasadas: primero `forge_types` lee todos los `.f90f` y `.f90`, y anota tipos, herencia, firmas y `use`; después
+se traduce y se comprueba cada archivo con ese registro. Una interfaz se vuelve un tipo `abstract` con procedimientos `deferred`; la
+primera de `implements` pasa a ser el padre, y las demás solo se comprueban. `sealed` en un tipo desaparece, en un procedimiento es
+`non_overridable`, y `match` es `select type` con un `class default` que no debería ocurrir.
+
+La lectura es tolerante: lo que `forge_types` no entiende se lo deja al compilador en vez de rechazarlo.
+
+## Filas y formularios
+
+`tendroforge_fields` define `fields_t`: campos con nombre cuyo valor llega como texto. Lo extienden las filas de una consulta
+(`tendroforge_rows`) y los formularios (`tendroforge_http`), y cada `type, json` tiene un solo `from_fields` que sirve para ambos.
+Cada origen decide qué error es un campo que falta: 422 en un formulario, 500 en una consulta mal escrita.
 
 ## Sesiones
 
@@ -97,8 +122,8 @@ privados de un módulo, y un submódulo no puede enlazar con ellos.
 y los operadores sobrecargados (`p%precio > minimo`) producen condiciones que llevan su propio fragmento
 SQL y sus valores. Cada valor queda como marca hasta el final, cuando se numeran `$1`, `$2`... en orden
 de aparición, que es el orden de los parámetros. Así una condición compuesta conserva la numeración.
-`forge transpile` traduce la sintaxis `p => ...` de los `.f90f` a estas llamadas. Solo reescribe las
-sentencias `x = from(...)...`; el resto del archivo pasa intacto. Dentro de una lambda, `p%columna` pasa
+`forge build` traduce la sintaxis `p => ...` de los `.f90f` a estas llamadas. Solo reescribe las
+sentencias `x = from(...)...` y los bloques `entity`; el resto del archivo pasa intacto. Dentro de una lambda, `p%columna` pasa
 a ser `tabla%columna`, y usar el parámetro para otra cosa es un error. El `.f90` generado se commitea y
 la CI comprueba que esté al día.
 
@@ -127,6 +152,9 @@ src/greetings/
   desde la etapa 2, una conexión a PostgreSQL por worker.
 - **Errores como valores.** `error_t` asignado significa fallo. Los errores de programación (rutas
   duplicadas, índices fuera de rango) abortan el proceso.
+- **`try` y `request%json()` en vez de excepciones.** Se traducen a la llamada, la revisión y el `return`, a la vista en el
+  `.f90`. El error no se puede olvidar: si no hay dónde informarlo, `forge build` lo rechaza. La alternativa, una asignación
+  definida, lo habría perdido.
 - **Comprobación de arreglos en producción.** Se prefiere reiniciar a leer memoria ajena.
 - **Imagen Ubuntu 24.04.** Misma versión de compilador y librerías que la CI.
 - **Todo en Fortran.** El framework, sus herramientas (`forge`) y sus pruebas, incluidas las de punta a
@@ -146,7 +174,7 @@ src/greetings/
   componentes allocatable; las pruebas corren bajo valgrind para que cualquier fuga, conocida o de un
   compilador nuevo, rompa la CI y no llegue a producción.
 - **Lambdas transpiladas, no interpretadas.** Un intérprete en runtime leería la lambda como texto y
-  volvería a abrir la puerta a concatenar input. `forge transpile` la convierte en Fortran antes de
+  volvería a abrir la puerta a concatenar input. `forge build` la convierte en Fortran antes de
   compilar: los valores capturados son variables que el compilador comprueba.
 - **Generados commiteados.** Los `.f90` que salen de un `.f90f` van al repo, para que fpm, el editor y
   Docker no dependan de la CLI. La CI falla si alguno quedó desfasado.
@@ -159,24 +187,40 @@ intérprete en runtime, por la misma razón que con las lambdas.
 
 ```
 migraciones SQL ──forge schema──> schema.snapshot   (commiteado)
-snapshot + .f90f ──forge build──> .f90 + .proto     (commiteados; la CI comprueba que estén al día)
+snapshot + .f90f ──forge build──> .f90              (commiteado; la CI comprueba que esté al día)
+                                  .proto            (pendiente)
 ```
+
+Piezas de `tools/forge`, de adentro hacia afuera: `forge_text` (sentencias, listas, corte de líneas),
+`forge_schema` (lee el snapshot), `forge_query` (consultas), `forge_json_type` (`type, json`), `forge_json_value`
+(`json(campo=valor)`), `forge_flow` (`handler`, `try` y
+`request%...()`), `forge_db` (`db%...()`), `forge_contract` (`interface`, `implements`, `sealed` y
+`match`, con el registro de tipos del proyecto de `forge_types`), `forge_entity` (lee y comprueba un bloque `entity`),
+`forge_entity_code` (escribe su módulo) y `forge_transpile` (recorre el archivo). Ninguna conoce PostgreSQL ni el framework. `forge_schema_export` es la
+excepción: usa `tendroforge` para aplicar las migraciones con el mismo motor que la app.
+
+El código generado es delgado a propósito: leer campos, filtros y claves, pasar a JSON y responder errores
+está en `tendroforge_entity`, que se prueba una vez y se corrige sin regenerar. Las páginas usan
+`tendroforge_pages`, que escapa todo valor: el código generado no puede olvidarlo. API y páginas guardan con las
+mismas rutinas (`insert_row`, `change_row`, `remove_row`), así que ninguna puede saltarse una regla de la otra.
 
 - **La base es la fuente de verdad.** Tablas, columnas, tipos, nulos y claves salen de las migraciones.
   Nadie escribe a mano un `.proto` ni un tipo de entidad. Las migraciones siguen siendo SQL escrito a
   mano: generarlas desde otra declaración obligaría a comparar esquemas.
-- **El snapshot desacopla el build de la base.** `forge schema` aplica las migraciones a una base vacía,
+- **El snapshot desacopla el build de la base.** `forge schema` aplica las migraciones en un esquema temporal,
   lee el catálogo y escribe `schema.snapshot`. `forge build` solo lee el snapshot, así que compilar no
   necesita PostgreSQL. La CI regenera el snapshot y falla si difiere del commiteado.
 - **El `.f90f` declara comportamiento, no forma:** qué endpoints expone una entidad, con qué permiso,
-  qué filtros, paginación y validaciones. Es Fortran válido con extensiones, no un lenguaje nuevo:
+  qué filtros, paginación y ganchos (el [glosario](GLOSARIO.md) define cada palabra). Lo que se puede saber al
+  traducir es un error con su línea: una columna mal escrita, un acceso sin declarar, un `create` imposible. Es Fortran válido con extensiones, no un lenguaje nuevo:
   el verificador de tipos sigue siendo gfortran y cualquier parte puede escribirse en Fortran normal.
   Las extensiones se agregan cuando un patrón se repite en código real (primero, el CRUD de la etapa 4).
 - **Lo generado no se edita.** El módulo generado declara las interfaces de los puntos de extensión
   (`validate`, `before_create`...) y el código propio los implementa en un submódulo aparte. Así
   regenerar nunca pisa trabajo humano.
-- **Errores en la línea original.** El `.f90` generado lleva directivas `#line` hacia el `.f90f` y se
-  compila con `-cpp`, para que gfortran reporte errores en el archivo que se escribió.
+- **Errores en la línea original.** El `.f90` generado lleva marcas `# línea "archivo"` hacia el `.f90f`.
+  gfortran las entiende sin `-cpp` y reporta los errores en el archivo que se escribió. Dentro del módulo de
+  una entidad apuntan al `.f90`, porque ese código no existe en el `.f90f`.
 - **API sellada.** Lo generado solo usa `use tendroforge`, nunca módulos internos. Esa API pública es
   el contrato del generador y se versiona. Los `.mod` de gfortran 13 y 14 no son compatibles entre sí:
   el framework se distribuye como código e imagen, no como `.mod` precompilados.
@@ -201,7 +245,7 @@ extensiones del `.f90f`. Se repite esto, en cada una de sus cinco secciones:
 
 ### Protobuf desde la base
 
-`forge build` escribe un `.proto` por entidad a partir del snapshot; no hace falta un plugin de
+Pendiente. Diseño: `forge build` escribe un `.proto` por entidad a partir del snapshot; no hace falta un plugin de
 `protoc`, porque el `.proto` es solo texto. Los tipos Fortran, su codificación binaria y proto3-JSON
 salen del mismo snapshot. Los clientes generan su código desde el `.proto` con sus herramientas.
 
@@ -218,16 +262,18 @@ salen del mismo snapshot. Los clientes generan su código desde el `.proto` con 
 - Un handler lento ocupa a su worker: con N workers, N peticiones lentas a la vez bloquean el resto,
   incluidas las sondas. Las consultas tienen tiempo máximo; el código Fortran del handler, no.
 - Los logs de varios procesos comparten stdout. Una línea de más de 4 KiB podría mezclarse con otra.
-- JSON: se lee a un árbol completo (no en streaming); el tamaño lo acota `MAX_BODY_BYTES`. Para
-  escribir, `json_string` y concatenación.
+- JSON: se lee a un árbol completo (no en streaming); el tamaño lo acota `MAX_BODY_BYTES`.
+  Una lista no puede ser el cuerpo de una petición leída con `request%json()`.
 - Archivos estáticos: solo los del framework (`/_tf/assets`), un nivel de directorio y extensiones de una
   lista; se cargan en memoria al arrancar. Sin compresión ni subida de archivos.
 - La política CORS es una por proceso: el middleware no recibe contexto. Basta mientras cada proceso
   sirva una sola app.
-- `POST /` del ejemplo no tiene protección CSRF; llega con auth y sesiones.
+- El formulario `POST /` del ejemplo es anónimo y no lleva token CSRF: con una sesión abierta, responde 403.
 - Query builder: una tabla por consulta (sin JOIN) y hasta 16 columnas en `select`. Para más, SQL con
   `db_query` y `sql_params_t`.
 - En un `.f90f`, `from` está reservado: `a = from(b)` siempre se traduce como consulta.
+- Entidades: filtros solo por igualdad, sin relaciones anidadas ni claves compuestas (ver el
+  [glosario](GLOSARIO.md#límites)).
 
 ## Etapas
 
@@ -240,8 +286,10 @@ salen del mismo snapshot. Los clientes generan su código desde el `.proto` con 
    clientes de API (OAuth2 client credentials), proveedores OIDC en la base con secretos cifrados, la
    documentación de la API en `/_tf/api`, generada desde el registro de rutas, y el panel `/admin`,
    escrito a mano. Sus patrones repetidos están en [Patrones del panel](#patrones-del-panel).
-5. Generador: `new app`, `forge schema` y `forge build`, según [Generación desde la base](#generación-desde-la-base).
-   De cada tabla salen el tipo Fortran, el CRUD declarado en su `.f90f` y un `.proto`, servido como
+5. **En curso.** Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), el
+   lenguaje de handlers, JSON, base de datos y contratos, y el glosario, según
+   [Generación desde la base](#generación-desde-la-base). Falta: `new app` y protobuf.
+   De cada tabla saldrá también un `.proto`, servido como
    Connect unario sobre HTTP/1.1 (binario y proto3-JSON). gRPC queda fuera porque exige HTTP/2, y
    libmicrohttpd no lo tiene. Es trabajo de build, no un middleware: cambiar el contrato en caliente
    rompería a los clientes sin aviso.

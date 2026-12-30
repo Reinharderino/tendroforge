@@ -6,7 +6,7 @@
 !>
 !> Cada valor se convierte en un parámetro ($1, $2...) al construir la condición: no hay texto donde
 !> concatenar input. Los nombres de tablas y columnas se validan al definirlos y siempre se citan.
-!> Es lo que genera `forge transpile` a partir de la sintaxis `p => ...` de los archivos .f90f.
+!> Es lo que genera `forge build` a partir de la sintaxis `p => ...` de los archivos .f90f.
 !>
 !> Nada aquí usa constructores de arreglos con tipos que tengan componentes allocatable: gfortran
 !> pierde memoria con ellos (ver tendroforge_database).
@@ -30,13 +30,15 @@ module tendroforge_query
   character(len=*), parameter :: IDENTIFIER_REST = IDENTIFIER_START//'0123456789'
 
   !> Base de las tablas. Una tabla concreta la extiende con sus columnas como componentes.
+  !> Lo privado lleva el prefijo tf_: Fortran no deja que una columna repita un nombre del tipo padre,
+  !> ni aunque sea privado, y `name` es una columna de lo más común. Quedan reservados `init` y `column`.
   type :: table_t
     private
-    character(len=:), allocatable :: name
+    character(len=:), allocatable :: tf_name
   contains
     procedure :: init => table_init
     procedure :: column => table_column
-    procedure, private :: quoted => table_quoted
+    procedure, private :: tf_quoted => table_quoted
   end type table_t
 
   type :: column_t
@@ -81,6 +83,7 @@ module tendroforge_query
     generic :: set => set_int, set_int64, set_real, set_text, set_logical
     procedure :: set_null
     procedure :: reset => changes_reset
+    procedure :: count => count_changes
     procedure :: insert_sql
     procedure :: update_sql
     procedure, private :: set_int, set_int64, set_real, set_text, set_logical
@@ -126,24 +129,24 @@ contains
     class(table_t), intent(inout) :: self
     character(len=*), intent(in) :: name
     call require_identifier(name)
-    self%name = name
+    self%tf_name = name
   end subroutine table_init
 
   function table_column(self, name) result(column)
     class(table_t), intent(in) :: self
     character(len=*), intent(in) :: name
     type(column_t) :: column
-    if (.not. allocated(self%name)) error stop 'tendroforge: llama a init antes de definir columnas'
+    if (.not. allocated(self%tf_name)) error stop 'tendroforge: llama a init antes de definir columnas'
     call require_identifier(name)
-    column%table = self%name
+    column%table = self%tf_name
     column%name = name
   end function table_column
 
   function table_quoted(self) result(text)
     class(table_t), intent(in) :: self
     character(len=:), allocatable :: text
-    if (.not. allocated(self%name)) error stop 'tendroforge: tabla sin init'
-    text = '"'//self%name//'"'
+    if (.not. allocated(self%tf_name)) error stop 'tendroforge: tabla sin init'
+    text = '"'//self%tf_name//'"'
   end function table_quoted
 
   function qualified(self) result(text)
@@ -419,8 +422,8 @@ contains
   subroutine query_from(self, table)
     class(query_t), intent(inout) :: self
     class(table_t), intent(in) :: table
-    if (.not. allocated(table%name)) error stop 'tendroforge: tabla sin init'
-    self%table = table%name
+    if (.not. allocated(table%tf_name)) error stop 'tendroforge: tabla sin init'
+    self%table = table%tf_name
   end subroutine query_from
 
   !> Deja la consulta vacía para armar otra con la misma variable.
@@ -652,6 +655,11 @@ contains
     self%total = 0
   end subroutine changes_reset
 
+  pure integer function count_changes(self)
+    class(changes_t), intent(in) :: self
+    count_changes = self%total
+  end function count_changes
+
   function insert_sql(self, table) result(sql)
     class(changes_t), intent(in) :: self
     class(table_t), intent(in) :: table
@@ -664,7 +672,7 @@ contains
       if (i > 1) marks = marks//', '
       marks = marks//MARK
     end do
-    sql = numbered('INSERT INTO '//table%quoted()//' ('//self%names//') VALUES ('//marks//')')
+    sql = numbered('INSERT INTO '//table%tf_quoted()//' ('//self%names//') VALUES ('//marks//')')
   end function insert_sql
 
   !> Los parámetros del SET van primero y los del WHERE después, como en el texto.
@@ -675,15 +683,15 @@ contains
     character(len=:), allocatable :: sql
 
     call require_changes(self, table)
-    sql = numbered('UPDATE '//table%quoted()//' SET '//self%assignments//' WHERE '//condition%sql)
+    sql = numbered('UPDATE '//table%tf_quoted()//' SET '//self%assignments//' WHERE '//condition%sql)
   end function update_sql
 
   subroutine require_changes(changes, table)
     type(changes_t), intent(in) :: changes
     class(table_t), intent(in) :: table
     if (changes%total == 0) error stop 'tendroforge: no hay columnas que cambiar'
-    if (changes%table /= table%name .or. len(changes%table) /= len(table%name)) then
-      error stop 'tendroforge: los cambios son de "'//changes%table//'", no de "'//table%name//'"'
+    if (changes%table /= table%tf_name .or. len(changes%table) /= len(table%tf_name)) then
+      error stop 'tendroforge: los cambios son de "'//changes%table//'", no de "'//table%tf_name//'"'
     end if
   end subroutine require_changes
 
@@ -698,7 +706,7 @@ contains
 
     if (present(returning)) then
       if (.not. present(result)) error stop 'tendroforge: returning necesita result'
-      call require_table(table%name, returning)
+      call require_table(table%tf_name, returning)
       call db_query(changes%insert_sql(table)//' RETURNING '//returning%bare(), changes%params, result, error)
     else
       call db_execute(changes%insert_sql(table), changes%params, error)
@@ -725,7 +733,7 @@ contains
     type(condition_t), intent(in) :: condition
     type(error_t), allocatable, intent(out) :: error
     integer, intent(out), optional :: affected
-    call db_execute(numbered('DELETE FROM '//table%quoted()//' WHERE '//condition%sql), condition%params, &
+    call db_execute(numbered('DELETE FROM '//table%tf_quoted()//' WHERE '//condition%sql), condition%params, &
                     error, affected)
   end subroutine db_delete
 

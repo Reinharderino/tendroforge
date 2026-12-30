@@ -1,0 +1,18 @@
+# GENERADO por forge schema desde migrations/. No editar: agrega una migración.
+version 1
+
+table categorias
+  column id bigint not_null generated primary_key
+  column nombre varchar(60) not_null
+
+table productos
+  column id bigint not_null generated primary_key
+  column nombre varchar(80) not_null
+  column descripcion text
+  column precio numeric(12,2) not_null
+  column stock integer not_null default
+  column activo boolean not_null default
+  column categoria_id bigint references(categorias.id)
+  column creado_por bigint references(tf_users.id)
+  column costo numeric(12,2)
+  column creado_en timestamptz not_null default

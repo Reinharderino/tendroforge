@@ -25,6 +25,8 @@ contains
 end program main
 ```
 
+Para hacer tu primera app paso a paso: [Primeros pasos](docs/wiki/Primeros-pasos.md).
+
 ## Probar
 
 Con Docker, en cualquier sistema:
@@ -47,7 +49,7 @@ cd examples/hola && fpm run
 ```
 
 `scripts/check.sh` ejecuta todo lo que corre la CI: pruebas unitarias bajo valgrind, las del transpilador,
-`forge transpile --check` y las de punta a punta contra el binario real (`tools/e2e`, también en Fortran:
+`forge schema --check`, `forge build --check` y las de punta a punta contra el binario real (`tools/e2e`, también en Fortran:
 lanza el binario, le habla por HTTP y por sockets crudos, le manda señales y usa un proveedor OIDC falso
 hecho con el propio framework). Necesita un PostgreSQL
 desechable en `DATABASE_URL`; si falta, el script dice cómo levantarlo.
@@ -91,37 +93,55 @@ Un valor inválido impide arrancar. Los nombres no llevan prefijo, igual que las
 libpq (`PGHOST`, `PGPASSWORD`...). La contraseña conviene darla en `PGPASSWORD` desde un secreto, no
 en la URL.
 
-### JSON
+### Handlers y JSON
+
+En un archivo `.f90f`:
 
 ```fortran
-subroutine crear(request, response)
-  type(request_t), intent(in) :: request
-  type(response_t), intent(inout) :: response
-  type(json_t) :: body
-  type(error_t), allocatable :: error
+type, json :: item_t
   character(len=:), allocatable :: nombre
-  integer :: cantidad
+  integer :: cantidad = 1
+end type item_t
 
-  call request%read_json(body, error)                              ! exige application/json
-  if (.not. allocated(error)) call body%get_text('/nombre', nombre, error)
-  if (.not. allocated(error)) call body%get_int('/items/0/cantidad', cantidad, error)
-  if (allocated(error)) then
-    select case (error%code)
-    case ('json.content_type'); call response%problem(415, error%message)
-    case ('json.invalid', 'json.too_deep'); call response%problem(400, error%message)
-    case default; call response%problem(422, error%message)      ! json.missing, json.wrong_type
-    end select
-    return
-  end if
-  ...
-end subroutine crear
+type, json :: pedido_t
+  character(len=:), allocatable :: cliente
+  character(len=:), allocatable, optional :: nota     ! puede faltar
+  type(item_t), allocatable :: items(:)
+end type pedido_t
+
+...
+
+handler crear
+  type(pedido_t) :: pedido
+
+  pedido = request%json()             ! si viene mal, responde 415, 400 o 422 y termina
+  try call guardar(pedido)            ! si falla, responde el error y termina
+  call response%json(pedido, 201)
+end handler crear
 ```
 
-Los campos se piden con JSON Pointer (RFC 6901): `/a/0/b`, con `~1` para `/` y `~0` para `~` dentro de
-una clave. También están `get_int64`, `get_real`, `get_logical`, `has`, `is_null`, `count` y `type_of`.
-El parser es estricto: rechaza comas finales, comentarios, `NaN`, ceros a la izquierda, contenido
-después del documento, UTF-8 inválido, `\u0000` y claves duplicadas, y no anida más de 64 niveles. Para
-escribir JSON, `json_string` escapa los textos.
+Para una respuesta corta no hace falta un tipo: los argumentos con nombre arman el objeto, y el último, sin nombre, es el estado.
+
+```fortran
+call response%json(id=pedido%id, estado='creado', cliente=json(nombre=n, activo=.true.), 201)
+```
+
+`forge build` escribe la conversión de cada campo y la revisión de cada error. Los mensajes dicen el lugar: `Falta el campo
+"/items/1/nombre"`. También hay `json_parse(texto, pedido, error)` y `to_json(pedido)`. Todas las reglas están en el
+[glosario](docs/GLOSARIO.md#json).
+
+Un formulario HTML se lee igual: `cliente = request%form()`.
+
+Para leer campos sueltos sin declarar un tipo, `request%read_json(doc)` con `type(json_t) :: doc`, y JSON Pointer (RFC 6901):
+
+```fortran
+try call request%read_json(doc)
+try call doc%get_int('/items/0/cantidad', cantidad)
+```
+
+En la ruta, `~1` es `/` y `~0` es `~`. También están `get_text`, `get_int64`, `get_real`, `get_logical`, `has`, `is_null`, `count` y
+`type_of`. El parser es estricto: rechaza comas finales, comentarios, `NaN`, ceros a la izquierda, contenido después del
+documento, UTF-8 inválido, `\u0000` y claves duplicadas, y no anida más de 64 niveles.
 
 ### Usuarios y sesiones
 
@@ -256,30 +276,26 @@ locales, y abriría la API a cualquiera que los use.
 ```fortran
 call use_database(app, config)   ! en main, solo actúa si DATABASE_URL está definida
 
-subroutine buscar(request, response)
-  type(request_t), intent(in) :: request
-  type(response_t), intent(inout) :: response
-  type(sql_params_t) :: params
-  type(result_t) :: result
-  type(error_t), allocatable :: error
+handler buscar
+  type(producto_t) :: producto                         ! un type, json
+  type(producto_t), allocatable :: parecidos(:)
+  integer(int64) :: id
 
-  call params%add(request%param('id'))
-  call db_query('select nombre, precio from productos where id = $1', params, result, error)
-  if (allocated(error)) then
-    call response%problem(503, 'No se pudo consultar')   ! error%message va al log, no al cliente
-  else if (result%rows() == 0) then
-    call response%problem(404, 'No existe')
-  else
-    call response%json('{"nombre":'//json_string(result%as_text(1, 'nombre'))//'}')
-  end if
-end subroutine buscar
+  id = request%int('id')                               ! de la ruta o la query string
+  producto = db%one('select * from productos where id = $1', id)          ! si no existe, 404
+  parecidos = db%query('select * from productos where categoria_id = $1 and id <> $2 limit 5', &
+                       producto%categoriaId, id)
+  call response%json(producto=producto, parecidos=parecidos)
+end handler buscar
 ```
 
-- Los valores van en `sql_params_t`, nunca concatenados en el SQL.
+- `db%query` llena listas, `db%one` un objeto, `db%value` un valor suelto y `db%run` ejecuta. Los valores van como argumentos y
+  viajan como parámetros, nunca concatenados en el SQL ([glosario](docs/GLOSARIO.md#base-de-datos)). En un `.f90` corriente,
+  `db_query` con `sql_params_t`.
 - Para consultas de una tabla, prefiere el query builder: no deja texto donde concatenar.
 
 ```fortran
-type, extends(table_t) :: productos_t       ! en la etapa 5 lo generará el scaffold
+type, extends(table_t) :: productos_t       ! `forge build` lo genera para cada entidad
   type(column_t) :: id, nombre, precio
 end type productos_t
 
@@ -300,7 +316,9 @@ tabla por consulta y hasta 16 columnas en `select`.
 
 - Transacciones con `db_begin`, `db_commit` y `db_rollback`. Si un handler deja una abierta, se revierte
   al terminar la petición y queda en el log. Si algo falló dentro, `db_commit` devuelve `db.rolled_back`.
-- Errores con código estable: `db.unique_violation`, `db.foreign_key_violation`, `db.not_null_violation`,
+- Una columna puede llamarse `name`, pero no `init` ni `column`, que son de `table_t`: agrégale un guion bajo al
+  componente (`p%init_ = p%column('init')`).
+- Errores con código estable: `db.invalid_value`, `db.unique_violation`, `db.foreign_key_violation`, `db.not_null_violation`,
   `db.check_violation`, `db.timeout`, `db.unavailable`, `db.error`...
 - `/health/ready` responde 503 mientras la base no esté disponible.
 
@@ -329,9 +347,53 @@ Las tablas de la app pueden referenciarlas (`user_id bigint REFERENCES tf_users`
 `CREATE INDEX CONCURRENTLY` no puede ir en una migración, porque PostgreSQL no lo admite en una
 transacción. Durante las migraciones no rige `DATABASE_STATEMENT_TIMEOUT_MS`.
 
+### CRUD desde la base (`entity`)
+
+Un archivo `.f90f` declara qué expone la app de una tabla, y `forge build` genera el módulo completo: rutas,
+JSON, validación, filtros, búsqueda, páginas, permisos y auditoría. Las columnas salen de las migraciones.
+
+```fortran
+entity productos
+  path('/api/productos')
+  list permission('catalogo.ver') page(20, 100)
+  show permission('catalogo.ver')
+  create permission('catalogo.editar')
+  update permission('catalogo.editar')
+  delete permission('catalogo.editar')
+  filter(categoria_id, activo)
+  search(nombre, descripcion)
+  hidden(costo)
+  readonly(creado_por, creado_en)
+  audit
+  hook(validate, before_create)     ! reglas propias, en un submódulo que regenerar no toca
+  pages('/productos')               ! además de la API, páginas HTML
+  reference(categoria_id, nombre)   ! la categoría se elige por su nombre
+end entity productos
+```
+
+```fortran
+use productos_entity, only: register_productos
+call register_productos(app)
+```
+
+Con `pages`, cada entidad tiene lista, alta, edición y borrado en HTML sin JavaScript, con los mismos permisos y reglas
+que la API. `set_page_layout(mi_marco)` cambia la cabecera y los estilos de todas.
+
+Al cambiar una tabla:
+
+```sh
+cd tools/forge
+fpm run forge -- schema ../../examples/hola   # migraciones -> schema.snapshot (necesita DATABASE_URL)
+fpm run forge -- build ../..                  # .f90f + snapshot -> .f90 (no necesita base)
+```
+
+`schema` trabaja en un esquema temporal y lo borra al terminar; aun así, usa una base de desarrollo. El ejemplo
+completo está en `examples/hola/src/catalog`, y **cada palabra del lenguaje, en el
+[glosario](docs/GLOSARIO.md)**.
+
 ### Consultas con lambdas (`.f90f`)
 
-En un archivo `.f90f` las consultas se escriben al estilo LINQ, y `forge transpile` genera el `.f90` de
+En un archivo `.f90f` las consultas se escriben al estilo LINQ, y `forge build` genera el `.f90` de
 al lado con las llamadas al builder:
 
 ```fortran
@@ -348,11 +410,36 @@ como parámetros. En un `.f90f`, `from` está reservado.
 
 ```sh
 cd tools/forge
-fpm run forge -- transpile ../..            # regenera los .f90
-fpm run forge -- transpile --check ../..    # falla si alguno quedó desfasado (lo corre la CI)
+fpm run forge -- build ../..            # regenera los .f90
+fpm run forge -- build --check ../..    # falla si alguno quedó desfasado (lo corre la CI)
 ```
 
-El `.f90` generado se commitea, así fpm, el editor y Docker funcionan sin la CLI. Nunca se edita a mano.
+El `.f90` generado se commitea, así fpm, el editor y Docker funcionan sin la CLI. Nunca se edita a mano. Lleva marcas de
+línea para que los errores de gfortran señalen el `.f90f`.
+
+### Contratos y tipos sellados
+
+Como TypeScript sobre JavaScript: se comprueban al traducir y no cuestan nada en ejecución.
+
+```fortran
+type, interface, sealed :: pago_t             ! solo su módulo puede implementarla
+  subroutine cobrar(monto)
+    real(real64), intent(in) :: monto
+  end subroutine cobrar
+end type pago_t
+
+type, implements(pago_t) :: tarjeta_t         ! si falta cobrar, o tiene otra firma, no se traduce
+contains
+  procedure, sealed :: cobrar => cobrar_tarjeta
+end type tarjeta_t
+
+match (pago)                                  ! si falta un tipo, tampoco
+  type is (tarjeta_t)
+    ...
+end match
+```
+
+Reglas y ejemplos completos en el [glosario](docs/GLOSARIO.md#contratos-y-tipos-sellados).
 
 ## Desplegar
 

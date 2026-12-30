@@ -1,0 +1,112 @@
+!> Medios de pago: un contrato sellado, otro que solo se comprueba, y match sobre los dos medios que hay.
+module payments
+  use, intrinsic :: iso_fortran_env, only: real64
+  use tendroforge_error, only: error_t, fail
+  implicit none
+  private
+  public :: payment_t, card_t, cash_t, order_t, describe, pay
+
+  !> Lo que se le pide a un medio de pago.
+  type, interface, sealed :: payment_t
+    !> Cobra, o explica por qué no.
+    subroutine charge(amount, receipt, error)
+      real(real64), intent(in) :: amount
+      character(len=:), allocatable, intent(out) :: receipt
+      type(error_t), allocatable, intent(out) :: error
+    end subroutine charge
+
+    integer function installments()
+    end function installments
+  end type payment_t
+
+  type, interface :: named_t
+    pure function label() result(text)
+      character(len=:), allocatable :: text
+    end function label
+  end type named_t
+
+  !> Con dos contratos: payment_t se puede usar como class(payment_t); named_t solo se comprueba.
+  type, implements(payment_t, named_t) :: card_t
+    character(len=:), allocatable :: number
+  contains
+    procedure, sealed :: charge => charge_card
+    procedure :: installments => card_installments
+    procedure :: label => card_label
+  end type card_t
+
+  type, sealed, implements(payment_t) :: cash_t
+    real(real64) :: received = 0
+  contains
+    procedure :: charge => charge_cash
+    procedure :: installments => cash_installments
+  end type cash_t
+
+  type :: order_t
+    class(payment_t), allocatable :: payment
+  end type order_t
+
+contains
+
+  !> La función queda definida en cada caso: si faltara uno, forge no la traduciría.
+  function describe(order) result(text)
+    type(order_t), intent(in) :: order
+    character(len=:), allocatable :: text
+    match (payment => order%payment)
+      type is (card_t)
+        text = payment%label()
+      type is (cash_t)
+        text = 'efectivo'
+    end match
+  end function describe
+
+  subroutine pay(order, amount, receipt, error)
+    type(order_t), intent(inout) :: order
+    real(real64), intent(in) :: amount
+    character(len=:), allocatable, intent(out) :: receipt
+    type(error_t), allocatable, intent(out) :: error
+    try call order%payment%charge(amount, receipt)
+    receipt = receipt//' ('//describe(order)//')'
+  end subroutine pay
+
+  subroutine charge_card(self, amount, receipt, error)
+    class(card_t), intent(inout) :: self
+    real(real64), intent(in) :: amount
+    character(len=:), allocatable, intent(out) :: receipt
+    type(error_t), allocatable, intent(out) :: error
+    if (amount > 1000) then
+      call fail(error, 'payment.limit', 'La tarjeta '//self%number//' no tiene cupo')
+      return
+    end if
+    receipt = 'cobrado'
+  end subroutine charge_card
+
+  subroutine charge_cash(self, amount, receipt, error)
+    class(cash_t), intent(inout) :: self
+    real(real64), intent(in) :: amount
+    character(len=:), allocatable, intent(out) :: receipt
+    type(error_t), allocatable, intent(out) :: error
+    if (self%received < amount) then
+      call fail(error, 'payment.short', 'Falta dinero')
+      return
+    end if
+    self%received = self%received - amount
+    receipt = 'recibido'
+  end subroutine charge_cash
+
+  integer function card_installments(self)
+    class(card_t), intent(in) :: self
+    card_installments = merge(3, 1, len(self%number) > 0)
+  end function card_installments
+
+  integer function cash_installments(self)
+    class(cash_t), intent(in) :: self
+    cash_installments = merge(1, 0, self%received > 0)
+  end function cash_installments
+
+  pure function card_label(self) result(text)
+    class(card_t), intent(in) :: self
+    character(len=:), allocatable :: text
+    text = 'tarjeta '//self%number
+  end function card_label
+
+end module payments

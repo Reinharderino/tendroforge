@@ -3,6 +3,10 @@
 !>     call json_parse(request%body, doc, error)            ! o request%read_json(doc, error)
 !>     call doc%get_text('/cliente/nombre', nombre, error)  ! JSON Pointer, RFC 6901
 !>
+!> Para leer a un objeto y escribirlo de vuelta, los tipos `type, json` de un .f90f: `forge build` genera
+!> su from_json y su write_json con las rutinas read_*, items_* y json_writer_t de aquí. Bajan por nodos
+!> y no por punteros, para que leer un arreglo largo cueste lo que mide y no su cuadrado.
+!>
 !> Estricto: rechaza comas finales, comentarios, NaN, ceros a la izquierda, contenido tras el
 !> documento, UTF-8 inválido, surrogates sueltos, el carácter nulo y las claves duplicadas. Esto último
 !> importa: con {"rol":"user","rol":"admin"} cada parser elige una y esa diferencia se puede explotar.
@@ -12,12 +16,15 @@
 !> El árbol vive en arreglos de enteros y un solo texto con las cadenas ya decodificadas: nada de
 !> arreglos de tipos con componentes allocatable, con los que gfortran pierde memoria.
 module tendroforge_json
-  use, intrinsic :: iso_fortran_env, only: int64, real64
+  use, intrinsic :: iso_fortran_env, only: int32, int64, real32, real64
   use tendroforge_error, only: error_t, fail
-  use tendroforge_text, only: is_valid_utf8, to_text
+  use tendroforge_fields, only: fields_t
+  use tendroforge_text, only: is_valid_utf8, json_string, real_text, string_t, to_text
   implicit none
   private
   public :: json_t, json_parse, MAX_DEPTH
+  public :: json_object_t, json_writer_t, to_json
+  public :: json_value_t, json_new, json_member
 
   integer, parameter :: MAX_DEPTH = 64
   integer, parameter :: INITIAL_NODES = 64
@@ -42,18 +49,114 @@ module tendroforge_json
     procedure :: get_int64
     procedure :: get_real
     procedure :: get_logical
+    ! Para el código que genera `type, json`
+    procedure :: expect_object
+    procedure :: object_member
+    procedure :: array_member
+    procedure :: size => node_size
+    procedure :: first => node_first
+    procedure :: next => node_next
+    procedure :: read_text
+    procedure :: items_text
+    procedure :: read_int
+    procedure :: optional_int
+    procedure :: items_int
+    procedure :: read_int64
+    procedure :: optional_int64
+    procedure :: items_int64
+    procedure :: read_real
+    procedure :: optional_real
+    procedure :: items_real
+    procedure :: read_logical
+    procedure :: optional_logical
+    procedure :: items_logical
+    procedure, private :: member
+    procedure, private :: at
     procedure, private :: find
     procedure, private :: add_node
     procedure, private :: key_of
     procedure, private :: value_of
   end type json_t
 
+  !> Texto JSON que crece al doble: escribir una lista larga no copia lo anterior con cada elemento.
+  type :: json_writer_t
+    private
+    character(len=:), allocatable :: buffer
+    integer :: used = 0
+  contains
+    procedure :: raw => writer_raw
+    procedure :: separate => writer_separate
+    procedure :: key => writer_key
+    procedure :: member_text
+    procedure :: member_int
+    procedure :: member_int64
+    procedure :: member_real
+    procedure :: member_logical
+    procedure :: member_null
+    procedure :: items_text => write_items_text
+    procedure :: items_int => write_items_int
+    procedure :: items_int64 => write_items_int64
+    procedure :: items_real => write_items_real
+    procedure :: items_logical => write_items_logical
+  end type json_writer_t
+
+  !> Base de los tipos `type, json`.
+  type, abstract :: json_object_t
+  contains
+    procedure(from_json_i), deferred :: from_json
+    procedure(from_fields_i), deferred :: from_fields
+    procedure(write_json_i), deferred :: write_json
+  end type json_object_t
+
+  !> Un objeto ya escrito: lo que devuelve json(campo=valor, ...). Solo sirve para escribir.
+  type, extends(json_object_t) :: json_value_t
+    private
+    character(len=:), allocatable :: text
+  contains
+    procedure :: from_json => value_from_json
+    procedure :: from_fields => value_from_fields
+    procedure :: write_json => value_write_json
+  end type json_value_t
+
+  abstract interface
+    !> `node` es el objeto dentro de `json`, y `path` su lugar, para los mensajes ("/items/0").
+    recursive subroutine from_json_i(self, json, node, path, error)
+      import :: json_object_t, json_t, error_t
+      class(json_object_t), intent(inout) :: self
+      type(json_t), intent(in) :: json
+      integer, intent(in) :: node
+      character(len=*), intent(in) :: path
+      type(error_t), allocatable, intent(inout) :: error
+    end subroutine from_json_i
+    !> Desde una fila o un formulario. Solo los campos simples: los objetos y las listas no caben ahí.
+    subroutine from_fields_i(self, fields, error)
+      import :: json_object_t, fields_t, error_t
+      class(json_object_t), intent(inout) :: self
+      class(fields_t), intent(in) :: fields
+      type(error_t), allocatable, intent(inout) :: error
+    end subroutine from_fields_i
+    recursive subroutine write_json_i(self, out)
+      import :: json_object_t, json_writer_t
+      class(json_object_t), intent(in) :: self
+      type(json_writer_t), intent(inout) :: out
+    end subroutine write_json_i
+  end interface
+
+  interface json_parse
+    module procedure parse_tree, parse_object_type
+  end interface json_parse
+
+  !> El objeto, o la lista de objetos, como texto JSON.
+  interface to_json
+    module procedure object_to_json, list_to_json
+  end interface to_json
+
 contains
 
   ! ---- Lectura ----
 
   !> `error` vuelve con `json.invalid` o `json.too_deep` y la posición del problema.
-  subroutine json_parse(text, doc, error)
+  subroutine parse_tree(text, doc, error)
     character(len=*), intent(in) :: text
     type(json_t), intent(out) :: doc
     type(error_t), allocatable, intent(out) :: error
@@ -73,7 +176,17 @@ contains
     if (allocated(error)) return
     call skip_whitespace(text, position)
     if (position <= len(text)) call invalid(error, position, 'hay contenido después del documento')
-  end subroutine json_parse
+  end subroutine parse_tree
+
+  !> Lee `text` a un objeto `type, json`. Si falla, su contenido queda a medias: no lo uses.
+  subroutine parse_object_type(text, object, error)
+    character(len=*), intent(in) :: text
+    class(json_object_t), intent(inout) :: object
+    type(error_t), allocatable, intent(out) :: error
+    type(json_t) :: doc
+    call parse_tree(text, doc, error)
+    if (.not. allocated(error)) call object%from_json(doc, 1, '', error)
+  end subroutine parse_object_type
 
   recursive subroutine parse_value(text, position, doc, depth, node, error)
     character(len=*), intent(in) :: text
@@ -781,5 +894,778 @@ contains
     node = expect(self, pointer, [KIND_TRUE, KIND_FALSE], 'true o false', error)
     if (node > 0) value = self%kinds(node) == KIND_TRUE
   end subroutine get_logical
+
+  ! ---- Lectura por nodos, para `type, json` ----
+
+  subroutine expect_object(self, node, path, error)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path
+    type(error_t), allocatable, intent(inout) :: error
+    if (allocated(error)) return
+    if (self%kinds(node) /= KIND_OBJECT) call wrong_type(path, 'un objeto', error)
+  end subroutine expect_object
+
+  subroutine wrong_type(path, description, error)
+    character(len=*), intent(in) :: path, description
+    type(error_t), allocatable, intent(inout) :: error
+    if (len(path) == 0) then
+      call fail(error, 'json.wrong_type', 'Se esperaba '//description)
+    else
+      call fail(error, 'json.wrong_type', 'El campo "'//path//'" debe ser '//description)
+    end if
+  end subroutine wrong_type
+
+  integer function member(self, node, name) result(found)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: name
+    found = self%first_child(node)
+    do while (found /= 0)
+      if (self%key_length(found) == len(name)) then
+        if (self%pool(self%key_start(found):self%key_start(found) + len(name) - 1) == name) return
+      end if
+      found = self%next_sibling(found)
+    end do
+  end function member
+
+  !> Nodo del campo `name` si trae un valor de `wanted`. 0 si falta (con error si es `required`), o si es
+  !> null y se admite (`nullable`).
+  integer function at(self, node, path, name, wanted, description, error, required, nullable) result(found)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node, wanted(:)
+    character(len=*), intent(in) :: path, name, description
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required, nullable
+
+    found = 0
+    if (allocated(error)) return
+    found = self%member(node, name)
+    if (found == 0) then
+      if (required) call fail(error, 'json.missing', 'Falta el campo "'//path//'/'//name//'"')
+      return
+    end if
+    if (any(self%kinds(found) == wanted)) return
+    if (.not. (nullable .and. self%kinds(found) == KIND_NULL)) call wrong_type(path//'/'//name, description, error)
+    found = 0
+  end function at
+
+  integer function object_member(self, node, path, name, error, required) result(found)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    found = self%at(node, path, name, [KIND_OBJECT], 'un objeto', error, required, .not. required)
+  end function object_member
+
+  integer function array_member(self, node, path, name, error, required) result(found)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    found = self%at(node, path, name, [KIND_ARRAY], 'una lista', error, required, .not. required)
+  end function array_member
+
+  pure integer function node_size(self, node)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    node_size = self%children(node)
+  end function node_size
+
+  pure integer function node_first(self, node)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    node_first = self%first_child(node)
+  end function node_first
+
+  pure integer function node_next(self, node)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    node_next = self%next_sibling(node)
+  end function node_next
+
+  !> Un entero sin punto ni exponente que quepa en `value`: no se trunca en silencio.
+  logical function is_int64(self, node, value)
+    type(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    integer(int64), intent(out) :: value
+    character(len=:), allocatable :: literal
+    integer :: status
+    value = 0
+    is_int64 = self%kinds(node) == KIND_NUMBER
+    if (.not. is_int64) return
+    literal = self%value_of(node)
+    is_int64 = verify(literal, '-0123456789') == 0
+    if (.not. is_int64) return
+    read (literal, *, iostat=status) value
+    is_int64 = status == 0
+  end function is_int64
+
+  logical function is_int(self, node, value)
+    type(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    integer, intent(out) :: value
+    integer(int64) :: wide
+    value = 0
+    is_int = is_int64(self, node, wide)
+    if (is_int) is_int = wide >= -huge(value) - 1_int64 .and. wide <= huge(value)
+    if (is_int) value = int(wide)
+  end function is_int
+
+  logical function is_real(self, node, value)
+    type(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    real(real64), intent(out) :: value
+    character(len=:), allocatable :: literal
+    integer :: status
+    value = 0
+    is_real = self%kinds(node) == KIND_NUMBER
+    if (.not. is_real) return
+    literal = self%value_of(node)
+    read (literal, *, iostat=status) value
+    is_real = status == 0
+    if (is_real) is_real = abs(value) <= huge(value)
+  end function is_real
+
+  logical function is_logical(self, node, value)
+    type(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    logical, intent(out) :: value
+    is_logical = self%kinds(node) == KIND_TRUE .or. self%kinds(node) == KIND_FALSE
+    value = self%kinds(node) == KIND_TRUE
+  end function is_logical
+
+  subroutine read_text(self, node, path, name, value, error, required)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    character(len=:), allocatable, intent(inout) :: value
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    integer :: found
+    if (allocated(value)) deallocate (value)
+    found = self%at(node, path, name, [KIND_STRING], 'texto', error, required, .not. required)
+    if (found > 0) value = self%value_of(found)
+  end subroutine read_text
+
+  subroutine items_text(self, node, path, name, values, error, required)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    type(string_t), allocatable, intent(inout) :: values(:)
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    integer :: found, i
+    if (allocated(values)) deallocate (values)
+    found = self%array_member(node, path, name, error, required)
+    if (found == 0) return
+    allocate (values(self%children(found)))
+    found = self%first_child(found)
+    do i = 1, size(values)
+      if (self%kinds(found) /= KIND_STRING) then
+        call wrong_type(path//'/'//name//'/'//to_text(i - 1), 'texto', error)
+        return
+      end if
+      values(i)%text = self%value_of(found)
+      found = self%next_sibling(found)
+    end do
+  end subroutine items_text
+
+  !> Si falta y no es obligatorio, `value` conserva lo que tenía: su valor por defecto.
+  subroutine read_int(self, node, path, name, value, error, required)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    integer, intent(inout) :: value
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    integer :: item
+    integer :: found
+    found = self%at(node, path, name, [KIND_NUMBER], 'un entero de 32 bits', error, required, .false.)
+    if (found == 0) return
+    if (is_int(self, found, item)) then
+      value = item
+    else
+      call wrong_type(path//'/'//name, 'un entero de 32 bits', error)
+    end if
+  end subroutine read_int
+
+  subroutine optional_int(self, node, path, name, value, error)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    integer, allocatable, intent(inout) :: value
+    type(error_t), allocatable, intent(inout) :: error
+    integer :: item
+    integer :: found
+    if (allocated(value)) deallocate (value)
+    found = self%at(node, path, name, [KIND_NUMBER], 'un entero de 32 bits', error, .false., .true.)
+    if (found == 0) return
+    if (is_int(self, found, item)) then
+      value = item
+    else
+      call wrong_type(path//'/'//name, 'un entero de 32 bits', error)
+    end if
+  end subroutine optional_int
+
+  subroutine items_int(self, node, path, name, values, error, required)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    integer, allocatable, intent(inout) :: values(:)
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    integer :: found, i
+    if (allocated(values)) deallocate (values)
+    found = self%array_member(node, path, name, error, required)
+    if (found == 0) return
+    allocate (values(self%children(found)))
+    found = self%first_child(found)
+    do i = 1, size(values)
+      if (.not. is_int(self, found, values(i))) then
+        call wrong_type(path//'/'//name//'/'//to_text(i - 1), 'un entero de 32 bits', error)
+        return
+      end if
+      found = self%next_sibling(found)
+    end do
+  end subroutine items_int
+
+  !> Si falta y no es obligatorio, `value` conserva lo que tenía: su valor por defecto.
+  subroutine read_int64(self, node, path, name, value, error, required)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    integer(int64), intent(inout) :: value
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    integer(int64) :: item
+    integer :: found
+    found = self%at(node, path, name, [KIND_NUMBER], 'un entero', error, required, .false.)
+    if (found == 0) return
+    if (is_int64(self, found, item)) then
+      value = item
+    else
+      call wrong_type(path//'/'//name, 'un entero', error)
+    end if
+  end subroutine read_int64
+
+  subroutine optional_int64(self, node, path, name, value, error)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    integer(int64), allocatable, intent(inout) :: value
+    type(error_t), allocatable, intent(inout) :: error
+    integer(int64) :: item
+    integer :: found
+    if (allocated(value)) deallocate (value)
+    found = self%at(node, path, name, [KIND_NUMBER], 'un entero', error, .false., .true.)
+    if (found == 0) return
+    if (is_int64(self, found, item)) then
+      value = item
+    else
+      call wrong_type(path//'/'//name, 'un entero', error)
+    end if
+  end subroutine optional_int64
+
+  subroutine items_int64(self, node, path, name, values, error, required)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    integer(int64), allocatable, intent(inout) :: values(:)
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    integer :: found, i
+    if (allocated(values)) deallocate (values)
+    found = self%array_member(node, path, name, error, required)
+    if (found == 0) return
+    allocate (values(self%children(found)))
+    found = self%first_child(found)
+    do i = 1, size(values)
+      if (.not. is_int64(self, found, values(i))) then
+        call wrong_type(path//'/'//name//'/'//to_text(i - 1), 'un entero', error)
+        return
+      end if
+      found = self%next_sibling(found)
+    end do
+  end subroutine items_int64
+
+  !> Si falta y no es obligatorio, `value` conserva lo que tenía: su valor por defecto.
+  subroutine read_real(self, node, path, name, value, error, required)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    real(real64), intent(inout) :: value
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    real(real64) :: item
+    integer :: found
+    found = self%at(node, path, name, [KIND_NUMBER], 'un número', error, required, .false.)
+    if (found == 0) return
+    if (is_real(self, found, item)) then
+      value = item
+    else
+      call wrong_type(path//'/'//name, 'un número', error)
+    end if
+  end subroutine read_real
+
+  subroutine optional_real(self, node, path, name, value, error)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    real(real64), allocatable, intent(inout) :: value
+    type(error_t), allocatable, intent(inout) :: error
+    real(real64) :: item
+    integer :: found
+    if (allocated(value)) deallocate (value)
+    found = self%at(node, path, name, [KIND_NUMBER], 'un número', error, .false., .true.)
+    if (found == 0) return
+    if (is_real(self, found, item)) then
+      value = item
+    else
+      call wrong_type(path//'/'//name, 'un número', error)
+    end if
+  end subroutine optional_real
+
+  subroutine items_real(self, node, path, name, values, error, required)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    real(real64), allocatable, intent(inout) :: values(:)
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    integer :: found, i
+    if (allocated(values)) deallocate (values)
+    found = self%array_member(node, path, name, error, required)
+    if (found == 0) return
+    allocate (values(self%children(found)))
+    found = self%first_child(found)
+    do i = 1, size(values)
+      if (.not. is_real(self, found, values(i))) then
+        call wrong_type(path//'/'//name//'/'//to_text(i - 1), 'un número', error)
+        return
+      end if
+      found = self%next_sibling(found)
+    end do
+  end subroutine items_real
+
+  !> Si falta y no es obligatorio, `value` conserva lo que tenía: su valor por defecto.
+  subroutine read_logical(self, node, path, name, value, error, required)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    logical, intent(inout) :: value
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    logical :: item
+    integer :: found
+    found = self%at(node, path, name, [KIND_TRUE, KIND_FALSE], 'true o false', error, required, .false.)
+    if (found == 0) return
+    if (is_logical(self, found, item)) then
+      value = item
+    else
+      call wrong_type(path//'/'//name, 'true o false', error)
+    end if
+  end subroutine read_logical
+
+  subroutine optional_logical(self, node, path, name, value, error)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    logical, allocatable, intent(inout) :: value
+    type(error_t), allocatable, intent(inout) :: error
+    logical :: item
+    integer :: found
+    if (allocated(value)) deallocate (value)
+    found = self%at(node, path, name, [KIND_TRUE, KIND_FALSE], 'true o false', error, .false., .true.)
+    if (found == 0) return
+    if (is_logical(self, found, item)) then
+      value = item
+    else
+      call wrong_type(path//'/'//name, 'true o false', error)
+    end if
+  end subroutine optional_logical
+
+  subroutine items_logical(self, node, path, name, values, error, required)
+    class(json_t), intent(in) :: self
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path, name
+    logical, allocatable, intent(inout) :: values(:)
+    type(error_t), allocatable, intent(inout) :: error
+    logical, intent(in) :: required
+    integer :: found, i
+    if (allocated(values)) deallocate (values)
+    found = self%array_member(node, path, name, error, required)
+    if (found == 0) return
+    allocate (values(self%children(found)))
+    found = self%first_child(found)
+    do i = 1, size(values)
+      if (.not. is_logical(self, found, values(i))) then
+        call wrong_type(path//'/'//name//'/'//to_text(i - 1), 'true o false', error)
+        return
+      end if
+      found = self%next_sibling(found)
+    end do
+  end subroutine items_logical
+
+  ! ---- Escritura ----
+
+  function object_to_json(object) result(text)
+    class(json_object_t), intent(in) :: object
+    character(len=:), allocatable :: text
+    type(json_writer_t) :: out
+    call object%write_json(out)
+    text = out%buffer(:out%used)
+  end function object_to_json
+
+  function list_to_json(objects) result(text)
+    class(json_object_t), intent(in) :: objects(:)
+    character(len=:), allocatable :: text
+    type(json_writer_t) :: out
+    integer :: i
+    call out%raw('[')
+    do i = 1, size(objects)
+      call objects(i)%write_json(out)
+    end do
+    call out%raw(']')
+    text = out%buffer(:out%used)
+  end function list_to_json
+
+  subroutine writer_raw(self, piece)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: piece
+    character(len=:), allocatable :: grown
+
+    if (.not. allocated(self%buffer)) allocate (character(len=256) :: self%buffer)
+    if (self%used + len(piece) > len(self%buffer)) then
+      allocate (character(len=2*(self%used + len(piece))) :: grown)
+      grown(:self%used) = self%buffer(:self%used)
+      call move_alloc(grown, self%buffer)
+    end if
+    self%buffer(self%used + 1:self%used + len(piece)) = piece
+    self%used = self%used + len(piece)
+  end subroutine writer_raw
+
+  !> Coma, salvo tras abrir un objeto o una lista, después de una clave o de otra coma.
+  subroutine writer_separate(self)
+    class(json_writer_t), intent(inout) :: self
+    if (self%used == 0) return
+    if (index('{[:,', self%buffer(self%used:self%used)) == 0) call self%raw(',')
+  end subroutine writer_separate
+
+  subroutine writer_key(self, name)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    call self%separate()
+    call self%raw(json_string(name)//':')
+  end subroutine writer_key
+
+  subroutine member_null(self, name)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    call self%key(name)
+    call self%raw('null')
+  end subroutine member_null
+
+  pure function text_literal(value) result(literal)
+    character(len=*), intent(in) :: value
+    character(len=:), allocatable :: literal
+    literal = json_string(value)
+  end function text_literal
+
+  pure function int_literal(value) result(literal)
+    integer, intent(in) :: value
+    character(len=:), allocatable :: literal
+    literal = to_text(value)
+  end function int_literal
+
+  pure function int64_literal(value) result(literal)
+    integer(int64), intent(in) :: value
+    character(len=:), allocatable :: literal
+    character(len=20) :: digits
+    write (digits, '(i0)') value
+    literal = trim(digits)
+  end function int64_literal
+
+  !> JSON no tiene NaN ni infinito: van null.
+  function real_literal(value) result(literal)
+    real(real64), intent(in) :: value
+    character(len=:), allocatable :: literal
+    literal = real_text(value)
+    if (len(literal) == 0) literal = 'null'
+  end function real_literal
+
+  pure function logical_literal(value) result(literal)
+    logical, intent(in) :: value
+    character(len=:), allocatable :: literal
+    literal = trim(merge('true ', 'false', value))
+  end function logical_literal
+
+  !> Un `allocatable` sin asignar llega como argumento ausente, y se escribe null.
+  subroutine member_text(self, name, value)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    character(len=*), intent(in), optional :: value
+    call self%key(name)
+    if (present(value)) then
+      call self%raw(text_literal(value))
+    else
+      call self%raw('null')
+    end if
+  end subroutine member_text
+
+  subroutine write_items_text(self, name, values)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    type(string_t), allocatable, intent(in) :: values(:)
+    integer :: i
+    if (.not. allocated(values)) then
+      call self%member_null(name)
+      return
+    end if
+    call self%key(name)
+    call self%raw('[')
+    do i = 1, size(values)
+      call self%separate()
+      call self%raw(text_literal(values(i)%text))
+    end do
+    call self%raw(']')
+  end subroutine write_items_text
+
+  !> Un `allocatable` sin asignar llega como argumento ausente, y se escribe null.
+  subroutine member_int(self, name, value)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    integer, intent(in), optional :: value
+    call self%key(name)
+    if (present(value)) then
+      call self%raw(int_literal(value))
+    else
+      call self%raw('null')
+    end if
+  end subroutine member_int
+
+  subroutine write_items_int(self, name, values)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    integer, allocatable, intent(in) :: values(:)
+    integer :: i
+    if (.not. allocated(values)) then
+      call self%member_null(name)
+      return
+    end if
+    call self%key(name)
+    call self%raw('[')
+    do i = 1, size(values)
+      call self%separate()
+      call self%raw(int_literal(values(i)))
+    end do
+    call self%raw(']')
+  end subroutine write_items_int
+
+  !> Un `allocatable` sin asignar llega como argumento ausente, y se escribe null.
+  subroutine member_int64(self, name, value)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    integer(int64), intent(in), optional :: value
+    call self%key(name)
+    if (present(value)) then
+      call self%raw(int64_literal(value))
+    else
+      call self%raw('null')
+    end if
+  end subroutine member_int64
+
+  subroutine write_items_int64(self, name, values)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    integer(int64), allocatable, intent(in) :: values(:)
+    integer :: i
+    if (.not. allocated(values)) then
+      call self%member_null(name)
+      return
+    end if
+    call self%key(name)
+    call self%raw('[')
+    do i = 1, size(values)
+      call self%separate()
+      call self%raw(int64_literal(values(i)))
+    end do
+    call self%raw(']')
+  end subroutine write_items_int64
+
+  !> Un `allocatable` sin asignar llega como argumento ausente, y se escribe null.
+  subroutine member_real(self, name, value)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    real(real64), intent(in), optional :: value
+    call self%key(name)
+    if (present(value)) then
+      call self%raw(real_literal(value))
+    else
+      call self%raw('null')
+    end if
+  end subroutine member_real
+
+  subroutine write_items_real(self, name, values)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    real(real64), allocatable, intent(in) :: values(:)
+    integer :: i
+    if (.not. allocated(values)) then
+      call self%member_null(name)
+      return
+    end if
+    call self%key(name)
+    call self%raw('[')
+    do i = 1, size(values)
+      call self%separate()
+      call self%raw(real_literal(values(i)))
+    end do
+    call self%raw(']')
+  end subroutine write_items_real
+
+  !> Un `allocatable` sin asignar llega como argumento ausente, y se escribe null.
+  subroutine member_logical(self, name, value)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    logical, intent(in), optional :: value
+    call self%key(name)
+    if (present(value)) then
+      call self%raw(logical_literal(value))
+    else
+      call self%raw('null')
+    end if
+  end subroutine member_logical
+
+  subroutine write_items_logical(self, name, values)
+    class(json_writer_t), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    logical, allocatable, intent(in) :: values(:)
+    integer :: i
+    if (.not. allocated(values)) then
+      call self%member_null(name)
+      return
+    end if
+    call self%key(name)
+    call self%raw('[')
+    do i = 1, size(values)
+      call self%separate()
+      call self%raw(logical_literal(values(i)))
+    end do
+    call self%raw(']')
+  end subroutine write_items_logical
+
+  ! ---- json(campo=valor, ...) ----
+
+  !> `forge build` traduce json(a=x, b=y) a json_new(json_member('a', x)//json_member('b', y)).
+  function json_new(members) result(value)
+    character(len=*), intent(in) :: members
+    type(json_value_t) :: value
+    value%text = '{'//members(2:)//'}'  ! cada miembro empieza con su coma
+  end function json_new
+
+  !> Un miembro, `,"nombre":valor`. Acepta números, textos, logical, string_t, objetos json y listas de todos
+  !> ellos. Un `allocatable` sin asignar llega como argumento ausente, y se escribe null.
+  function json_member(name, value) result(member)
+    character(len=*), intent(in) :: name
+    class(*), intent(in), optional :: value(..)
+    character(len=:), allocatable :: member
+    type(json_writer_t) :: out
+    integer :: i
+
+    call out%raw(','//json_string(name)//':')
+    if (present(value)) then
+      select rank (value)
+      rank (0)
+        call write_any(out, name, value)
+      rank (1)
+        call out%raw('[')
+        do i = 1, size(value)
+          call out%separate()
+          call write_any(out, name, value(i))
+        end do
+        call out%raw(']')
+      rank default
+        call unsupported(name)
+      end select
+    else
+      call out%raw('null')
+    end if
+    member = out%buffer(:out%used)
+  end function json_member
+
+  subroutine write_any(out, name, value)
+    type(json_writer_t), intent(inout) :: out
+    character(len=*), intent(in) :: name
+    class(*), intent(in) :: value
+
+    select type (value)
+    type is (character(len=*)); call out%raw(json_string(value))
+    type is (integer(int32)); call out%raw(int_literal(value))
+    type is (integer(int64)); call out%raw(int64_literal(value))
+    type is (real(real64)); call out%raw(real_literal(value))
+    type is (real(real32)); call out%raw(real_literal(widened(value)))
+    type is (logical); call out%raw(logical_literal(value))
+    type is (string_t)
+      if (allocated(value%text)) then
+        call out%raw(json_string(value%text))
+      else
+        call out%raw('null')
+      end if
+    class is (json_object_t); call value%write_json(out)
+    class default; call unsupported(name)
+    end select
+  end subroutine write_any
+
+  !> El real64 que se escribe igual que el real simple: 0.1 y no 0.10000000149.
+  real(real64) function widened(value)
+    real(real32), intent(in) :: value
+    character(len=20) :: buffer, layout
+    real(real32) :: again
+    integer :: digits, status
+
+    widened = real(value, real64)
+    if (.not. abs(value) <= huge(value)) return
+    do digits = 0, 8
+      write (layout, '(a,i0,a)') '(es20.', digits, ')'
+      write (buffer, layout) value
+      read (buffer, *, iostat=status) again
+      if (status == 0 .and. .not. (again < value .or. again > value)) exit
+    end do
+    read (buffer, *, iostat=status) widened
+  end function widened
+
+  !> Error de programación, no de datos: el compilador no puede verlo porque acepta cualquier tipo.
+  subroutine unsupported(name)
+    character(len=*), intent(in) :: name
+    error stop 'tendroforge: json() no sabe escribir el tipo del campo "'//name//'"'
+  end subroutine unsupported
+
+  recursive subroutine value_from_json(self, json, node, path, error)
+    class(json_value_t), intent(inout) :: self
+    type(json_t), intent(in) :: json
+    integer, intent(in) :: node
+    character(len=*), intent(in) :: path
+    type(error_t), allocatable, intent(inout) :: error
+    self%text = '{}'
+    if (json%size(node) >= 0) call fail(error, 'json.write_only', 'No se puede leer "'//path//'" sin un type json')
+  end subroutine value_from_json
+
+  subroutine value_from_fields(self, fields, error)
+    class(json_value_t), intent(inout) :: self
+    class(fields_t), intent(in) :: fields
+    type(error_t), allocatable, intent(inout) :: error
+    self%text = '{}'
+    call fields%mistyped('json', 'un type json', error)
+  end subroutine value_from_fields
+
+  recursive subroutine value_write_json(self, out)
+    class(json_value_t), intent(in) :: self
+    type(json_writer_t), intent(inout) :: out
+    call out%separate()
+    call out%raw(self%text)
+  end subroutine value_write_json
 
 end module tendroforge_json

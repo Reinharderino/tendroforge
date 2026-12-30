@@ -19,12 +19,17 @@ FLAGS="-g -Wall -Wextra -Werror -fcheck=all"
 # y un compilador nuevo podría traer otras. Mejor que lo detecte la CI y no producción.
 VALGRIND="valgrind -q --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=1"
 
-# Los .f90 generados desde .f90f deben estar al día con su fuente.
-(cd tools/forge && fpm test --flag "$FLAGS" --runner "$VALGRIND" && fpm run --flag "$FLAGS" forge -- transpile --check ../..)
+# Los snapshots deben corresponder a sus migraciones, y los .f90 generados a su .f90f y su snapshot.
+(
+  cd tools/forge
+  fpm test --flag "$FLAGS" --runner "$VALGRIND"
+  fpm run --flag "$FLAGS" forge -- schema --check ../../examples/hola ../../test
+  fpm run --flag "$FLAGS" forge -- build --check ../..
+)
 
 fpm test --flag "$FLAGS" --runner "$VALGRIND"
 cd examples/hola
-fpm test --flag "$FLAGS"
+fpm test --flag "$FLAGS" --runner "$VALGRIND"
 rm -rf /tmp/tendroforge-check
 fpm install --flag "$FLAGS" --prefix /tmp/tendroforge-check
 

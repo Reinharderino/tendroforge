@@ -10,7 +10,7 @@
 !> No se reintenta sola: la sentencia pudo haberse aplicado antes del corte.
 module tendroforge_database
   use, intrinsic :: iso_c_binding, only: c_associated, c_char, c_int, c_null_char, c_null_ptr, c_ptr
-  use, intrinsic :: iso_fortran_env, only: int64, real64
+  use, intrinsic :: iso_fortran_env, only: int32, int64, real32, real64
   use tendroforge_app, only: app_t, next_t
   use tendroforge_config, only: config_t
   use tendroforge_error, only: error_t, fail
@@ -37,6 +37,7 @@ module tendroforge_database
     integer :: invalid = 0  !< primer parámetro con un byte nulo, que PostgreSQL no admite en texto
   contains
     generic :: add => add_text, add_int, add_int64, add_real, add_logical
+    procedure :: add_value
     procedure :: add_null
     procedure :: append
     procedure :: count => count_params
@@ -53,6 +54,7 @@ module tendroforge_database
     type(string_t), allocatable :: names(:)
     type(string_t), allocatable :: cells(:, :)  !< (columna, fila)
     logical, allocatable :: nulls(:, :)
+    integer, allocatable :: types(:)           !< OID del tipo de cada columna
   contains
     procedure :: rows
     procedure :: columns
@@ -62,6 +64,10 @@ module tendroforge_database
     procedure :: as_int64
     procedure :: as_real
     procedure :: as_logical
+    procedure :: find_column     !< posición de una columna, o 0
+    procedure :: column_type
+    procedure :: cell_text       !< por posición: para leer muchas filas sin buscar la columna en cada una
+    procedure :: cell_is_null
     procedure, private :: cell
     procedure, private :: column_of
   end type result_t
@@ -131,6 +137,11 @@ module tendroforge_database
       type(c_ptr), value :: result
       integer(c_int), value :: column
     end function pq_fname
+    integer(c_int) function pq_ftype(result, column) bind(C, name='PQftype')
+      import :: c_int, c_ptr
+      type(c_ptr), value :: result
+      integer(c_int), value :: column
+    end function pq_ftype
     type(c_ptr) function pq_getvalue(result, row, column) bind(C, name='PQgetvalue')
       import :: c_int, c_ptr
       type(c_ptr), value :: result
@@ -359,9 +370,10 @@ contains
     total_rows = pq_ntuples(answer)
     total_columns = pq_nfields(answer)
     allocate (result%names(total_columns), result%cells(total_columns, total_rows), &
-              result%nulls(total_columns, total_rows))
+              result%nulls(total_columns, total_rows), result%types(total_columns))
     do column = 1, total_columns
       result%names(column)%text = from_c_string(pq_fname(answer, int(column - 1, c_int)))
+      result%types(column) = int(pq_ftype(answer, int(column - 1, c_int)))
     end do
     do row = 1, total_rows
       do column = 1, total_columns
@@ -397,6 +409,8 @@ contains
     case default
       if (sqlstate(1:2) == '08') then
         code = 'db.unavailable'
+      else if (sqlstate(1:2) == '22') then
+        code = 'db.invalid_value'  ! fecha imposible, número fuera de rango, uuid mal formado...
       else
         code = 'db.error'
       end if
@@ -457,6 +471,26 @@ contains
       call self%push('false', .false.)
     end if
   end subroutine add_logical
+
+  !> Cualquier valor simple. Un `allocatable` sin asignar llega como argumento ausente, y va como NULL.
+  subroutine add_value(self, value)
+    class(sql_params_t), intent(inout) :: self
+    class(*), intent(in), optional :: value
+    if (.not. present(value)) then
+      call self%add_null()
+      return
+    end if
+    select type (value)
+    type is (character(len=*)); call self%add(value)
+    type is (integer(int32)); call self%add(value)
+    type is (integer(int64)); call self%add(value)
+    type is (real(real64)); call self%add(value)
+    type is (real(real32)); call self%add(real(value, real64))
+    type is (logical); call self%add(value)
+    type is (string_t); call self%add(value%text)
+    class default; error stop 'tendroforge: un parámetro de db% debe ser un número, un texto o un logical'
+    end select
+  end subroutine add_value
 
   subroutine add_null(self)
     class(sql_params_t), intent(inout) :: self
@@ -549,17 +583,42 @@ contains
   integer function column_of(self, name)
     class(result_t), intent(in) :: self
     character(len=*), intent(in) :: name
+    column_of = self%find_column(name)
+    if (column_of == 0) error stop 'tendroforge: la consulta no tiene la columna "'//name//'"'
+  end function column_of
+
+  pure integer function find_column(self, name)
+    class(result_t), intent(in) :: self
+    character(len=*), intent(in) :: name
     integer :: i
 
-    do i = 1, self%columns()
+    find_column = 0
+    do i = 1, size(self%names)
       if (len(self%names(i)%text) /= len(name)) cycle
-      if (self%names(i)%text == name) then
-        column_of = i
-        return
-      end if
+      if (self%names(i)%text /= name) cycle
+      find_column = i
+      return
     end do
-    error stop 'tendroforge: la consulta no tiene la columna "'//name//'"'
-  end function column_of
+  end function find_column
+
+  pure integer function column_type(self, column)
+    class(result_t), intent(in) :: self
+    integer, intent(in) :: column
+    column_type = self%types(column)
+  end function column_type
+
+  pure function cell_text(self, row, column) result(text)
+    class(result_t), intent(in) :: self
+    integer, intent(in) :: row, column
+    character(len=:), allocatable :: text
+    text = self%cells(column, row)%text
+  end function cell_text
+
+  pure logical function cell_is_null(self, row, column)
+    class(result_t), intent(in) :: self
+    integer, intent(in) :: row, column
+    cell_is_null = self%nulls(column, row)
+  end function cell_is_null
 
   logical function is_null(self, row, name)
     class(result_t), intent(in) :: self

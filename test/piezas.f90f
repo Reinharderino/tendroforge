@@ -1,0 +1,10 @@
+!> Clave entera de 32 bits, y una tabla sin nada opcional.
+entity piezas
+  path('/piezas')
+  list public
+  show public
+  create public
+  delete public
+  pages('/ver/piezas')
+  reference(gadget_id, name)
+end entity piezas

@@ -1,9 +1,11 @@
 !> Texto: conversiones, validación UTF-8 y escapes para JSON y HTML.
 module tendroforge_text
   use, intrinsic :: iso_c_binding, only: c_associated, c_char, c_f_pointer, c_ptr, c_size_t
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use, intrinsic :: iso_fortran_env, only: real64
   implicit none
   private
-  public :: string_t, to_text, to_lower, json_string, html_escape, is_valid_utf8, from_c_string, from_c_buffer
+  public :: string_t, to_text, real_text, to_lower, json_string, html_escape, is_valid_utf8, from_c_string, from_c_buffer
 
   character(len=*), parameter :: HEX = '0123456789ABCDEF'
   character(len=*), parameter :: JSON_REPLACEMENT = '\uFFFD'
@@ -30,6 +32,36 @@ contains
     write (buffer, '(i0)') number
     text = trim(buffer)
   end function to_text
+
+  !> La forma decimal más corta que se lee como el mismo número: 0.1 y no 0.10000000000000001.
+  !> Vacío si no es finito.
+  function real_text(value) result(text)
+    real(real64), intent(in) :: value
+    character(len=:), allocatable :: text
+    character(len=40) :: buffer, layout_text
+    real(real64) :: again
+    integer :: digits, exponent_at, power, status
+
+    text = ''
+    if (.not. ieee_is_finite(value)) return
+    do digits = 0, 16
+      write (layout_text, '(a,i0,a)') '(es40.', digits, 'e3)'
+      write (buffer, layout_text) value
+      read (buffer, *, iostat=status) again
+      if (status == 0 .and. .not. (again < value .or. again > value)) exit
+    end do
+    text = trim(adjustl(buffer))
+    ! es: "1.5E+000". Con exponentes chicos, mejor en notación corriente.
+    exponent_at = index(text, 'E')
+    read (text(exponent_at + 1:), *, iostat=status) power
+    if (status /= 0 .or. power < -5 .or. power > 15) return
+    write (layout_text, '(a,i0,a)') '(f40.', max(min(digits, 16) - power, 0), ')'
+    write (buffer, layout_text) value
+    text = trim(adjustl(buffer))
+    if (text(len(text):) == '.') text = text(:len(text) - 1)
+    if (text(1:1) == '.') text = '0'//text
+    if (index(text, '-.') == 1) text = '-0'//text(2:)
+  end function real_text
 
   pure function to_lower(text) result(lower)
     character(len=*), intent(in) :: text

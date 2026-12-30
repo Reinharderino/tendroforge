@@ -1,6 +1,6 @@
 # Resumen del proyecto
 
-Estado al 27-12-2026.
+Estado al 30-12-2026.
 
 ## Objetivo
 
@@ -18,7 +18,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | Hecha |
 | 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Hecha |
 | 4. Administración del sistema base (usuarios, roles, permisos, vencimientos, auditoría, clientes de API, OIDC) | Hecha: catálogo, vencimientos, auditoría, clientes de API, proveedores OIDC en la base, documentación de la API (`/_tf/api`) y panel `/admin` |
-| 5. Generador: `new app`, `forge schema` y `forge build` desde la base, con `.proto` por tabla | Pendiente |
+| 5. Generador desde la base | En curso. Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), handlers, JSON, base de datos y contratos en `.f90f`, y glosario. Falta: `new app` y `.proto` |
 
 ## Qué funciona hoy
 
@@ -36,7 +36,16 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 - Query builder con operadores (`p%precio > minimo .and. p%nombre == busqueda`): los valores son
   parámetros por construcción.
 - Consultas con lambdas en archivos `.f90f` (`from(t)%where(p => p%precio > x)%take(20)`), que
-  `forge transpile` convierte en llamadas al builder. La CI comprueba que los generados estén al día.
+  `forge build` convierte en llamadas al builder. La CI comprueba que los generados estén al día.
+- Handlers cortos: `handler`, `try call` y `pedido = request%json()` sobre tipos `type, json`, y objetos al
+  vuelo con `response%json(id=1, nombre=n)`; un error responde solo y termina el
+  handler.
+- Lo mismo para la base (`productos = db%query(sql, a, b)`, `db%one`, `db%value`, `db%run`), los formularios (`request%form()`) y los
+  parámetros con tipo (`request%int('id')`).
+- Contratos que se comprueban al traducir, como en TypeScript: `type, interface`, `implements(a_t, b_t)`, `sealed` en tipos y
+  procedimientos, y `match`, que exige cubrir todos los casos.
+- CRUD desde la base: un bloque `entity` de unas 15 líneas en un `.f90f` genera la API JSON de una tabla
+  (permisos, filtros, búsqueda, páginas, validación, auditoría) y, con `pages`, su interfaz HTML sin JavaScript, con reglas propias en un submódulo aparte.
 - Lectura de JSON estricta (RFC 8259) con JSON Pointer: rechaza claves duplicadas, UTF-8 inválido y
   anidamiento de más de 64 niveles. `request%read_json` exige `application/json`.
 - Usuarios con Argon2id, login con límite de intentos y tiempos iguales, sesiones en PostgreSQL
@@ -49,15 +58,15 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 
 ## Qué se comprobó
 
-- 402 comprobaciones del framework, 14 del transpilador, el test del módulo de ejemplo y 85 de punta a
-  punta: todas pasan, sobre la imagen oficial `ubuntu:24.04`.
+- 887 comprobaciones del framework, 579 de `forge` (344 son del glosario y la wiki), las pruebas del catálogo y del saludo de ejemplo y
+  las de punta a punta: todas pasan. Las unitarias y las del ejemplo, bajo valgrind.
 - Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers
   con la base activa.
 - Unas 32.000 peticiones por segundo con un "hola mundo" en el entorno de desarrollo, no en srv1
   (también antes del cambio de nombre).
 - El contenedor corre sin root, con disco de solo lectura y sin privilegios.
 - La CI de GitHub Actions pasa en `main`: PostgreSQL 16 como servicio, pruebas bajo valgrind (falla
-  ante cualquier fuga), `forge transpile --check`, e2e y construcción de la imagen.
+  ante cualquier fuga), `forge build --check`, e2e y construcción de la imagen.
 - En srv1 (https://forge.tendrolapio.cl, 1 CPU, 2 workers, corre `main` sin base de datos): reemplaza un worker matado con `kill -9`
   sin cortar el servicio, `docker stop` termina en 0,4 s con código 0 y el contenedor usa 1,4 MiB.
 
@@ -85,13 +94,17 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Consultas | Query builder con operadores; lambdas `p => ...` en `.f90f` traducidas al compilar, no interpretadas en runtime, para no volver a meter texto |
 | CLI `forge` | En Fortran, en `tools/forge`; los `.f90` generados se commitean y la CI comprueba que estén al día |
 | Fuente de verdad | La base: migraciones SQL, leídas a un `schema.snapshot` commiteado |
+| Glosario | [docs/GLOSARIO.md](docs/GLOSARIO.md) define el lenguaje; las pruebas exigen que esté completo y que sus ejemplos se traduzcan |
+| Contratos | Como TypeScript: `forge` los comprueba mirando todo el proyecto y no dejan rastro en ejecución. `sealed` cierra a su módulo; un tipo cumple varias interfaces, y la primera es su padre |
+| Wiki | Se edita en `docs/wiki` y se copia a la wiki de GitHub; las pruebas traducen sus ejemplos |
 | Generación | `.f90f` = Fortran con extensiones, transpilado al compilar; lo generado no se edita y se extiende con submódulos |
 | Protobuf | En la etapa 5: `forge build` escribe un `.proto` por tabla desde el snapshot, con números de campo estables guardados en él |
 | Lenguaje | Todo Fortran: framework, `forge` y pruebas. Solo C de frontera en shims mínimos; sin JS ni Python |
 | Documentación de la API | Generada por el framework (`/_tf/api`), sin OpenAPI ni herramientas externas |
 | Landing | Fuera del repo: vive en srv1; el README la enlaza |
 
-Propuesto y aún por validar: HTML desde el servidor con htmx para el frontend.
+El frontend generado es HTML del servidor sin JavaScript, como `/admin`. La propuesta inicial de
+sumar htmx sigue sin validar: hoy no se usa.
 
 ## Pendiente de decidir
 
@@ -110,4 +123,6 @@ apps también debe evitarlos.
 ## Dónde seguir
 
 - [README.md](README.md): cómo ejecutarlo, configurarlo y desplegarlo.
+- [docs/wiki](docs/wiki/Home.md): guías paso a paso; empieza por [Primeros pasos](docs/wiki/Primeros-pasos.md).
+- [docs/GLOSARIO.md](docs/GLOSARIO.md): cada palabra del lenguaje `.f90f`, con ejemplos.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): estructura del código, razones técnicas y límites.

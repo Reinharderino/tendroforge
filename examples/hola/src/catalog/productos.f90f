@@ -1,0 +1,25 @@
+!> CRUD de productos: API y páginas. Las reglas propias están en productos_rules.f90.
+entity productos
+  path('/api/productos')
+  list permission('catalogo.ver') page(20, 100)
+  show permission('catalogo.ver')
+  create permission('catalogo.editar')
+  update permission('catalogo.editar')
+  delete permission('catalogo.editar')
+
+  filter(categoria_id, activo)
+  search(nombre, descripcion)
+  order_by(nombre)
+
+  hidden(costo)                    ! nunca sale por la API
+  readonly(creado_por, creado_en)
+
+  audit
+  hook(validate, before_create)
+
+  pages('/productos')
+  columns(nombre, categoria_id, precio, stock, activo)
+  reference(categoria_id, nombre)
+  label(descripcion, 'Descripción')
+  label(categoria_id, 'Categoría')
+end entity productos
