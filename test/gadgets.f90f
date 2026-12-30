@@ -1,0 +1,18 @@
+!> Entidad de prueba: ejerce todas las palabras del bloque entity.
+entity gadgets
+  path("/gadgets")
+  list public page(2, 3)
+  show authenticated
+  create public
+  update public
+  delete permission('gadgets.borrar')
+  filter(activo, init, peso, grande, name)
+  search(name, column)
+  order_by(nivel, descending)
+  order_by(name, ascending)
+  readonly(revision, duplicado)
+  hidden(datos)
+  audit
+  hook(validate, before_create)
+  hook(before_update, before_delete)
+end entity

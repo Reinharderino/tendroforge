@@ -1,0 +1,649 @@
+# Glosario del lenguaje `.f90f`
+
+Un archivo `.f90f` es Fortran con dos extensiones: **consultas** (`from(...)%where(...)`) y **entidades**
+(`entity ... end entity`). `forge build` las traduce a Fortran antes de compilar; el resto del archivo pasa
+intacto. Este documento define cada palabra que agregan.
+
+> Las pruebas de `forge` comprueban este archivo: cada palabra del lenguaje debe tener su entrada, no
+> puede haber entradas de palabras que no existen, y todos los ejemplos `f90f` se traducen de verdad.
+
+- [Índice de palabras](#índice-de-palabras)
+- [Conceptos](#conceptos)
+- [Entidades](#entidades): [estructura](#estructura), [operaciones](#operaciones), [acceso](#acceso),
+  [listado](#listado), [columnas](#columnas), [auditoría y ganchos](#auditoría-y-ganchos)
+- [Consultas](#consultas)
+- [Tipos](#tipos)
+- [Qué se genera](#qué-se-genera)
+- [La API que resulta](#la-api-que-resulta)
+- [Comandos](#comandos)
+- [Formato de `schema.snapshot`](#formato-de-schemasnapshot)
+- [Gramática](#gramática)
+- [Límites](#límites)
+
+## Índice de palabras
+
+| Palabra | Dónde | En una línea |
+|---|---|---|
+| [`entity`](#entity) | archivo | Abre el bloque que expone una tabla |
+| [`path`](#path) | entidad | Ruta base de la API |
+| [`list`](#list) | entidad | `GET` de varias filas, por páginas |
+| [`show`](#show) | entidad | `GET` de una fila |
+| [`create`](#create) | entidad | `POST` de una fila nueva |
+| [`update`](#update) | entidad | `PATCH` de los campos enviados |
+| [`delete`](#delete) | entidad | `DELETE` de una fila |
+| [`permission`](#permission) | operación | Exige un permiso |
+| [`authenticated`](#authenticated) | operación | Exige haber iniciado sesión |
+| [`public`](#public) | operación | No exige nada |
+| [`page`](#page) | `list` | Tamaño normal y máximo de página |
+| [`filter`](#filter) | entidad | Columnas por las que se puede filtrar |
+| [`search`](#search) | entidad | Columnas en las que busca `?q=` |
+| [`order_by`](#order_by) | entidad y consulta | Orden de las filas |
+| [`ascending`](#ascending) | `order_by` | De menor a mayor |
+| [`descending`](#descending) | `order_by` | De mayor a menor |
+| [`readonly`](#readonly) | entidad | Columnas que se muestran y no se escriben |
+| [`hidden`](#hidden) | entidad | Columnas que la API no menciona |
+| [`audit`](#audit) | entidad | Registra cada cambio |
+| [`hook`](#hook) | entidad | Declara reglas propias en Fortran |
+| [`validate`](#validate) | `hook` | Aprueba o rechaza una fila |
+| [`before_create`](#before_create) | `hook` | Corre antes de insertar |
+| [`before_update`](#before_update) | `hook` | Corre antes de modificar |
+| [`before_delete`](#before_delete) | `hook` | Corre antes de borrar |
+| [`from`](#from) | consulta | Tabla que se consulta |
+| [`where`](#where) | consulta | Condición |
+| [`select`](#select) | consulta | Columnas que se traen |
+| [`take`](#take) | consulta | Máximo de filas |
+| [`skip`](#skip) | consulta | Filas que se saltan |
+
+## Conceptos
+
+| Término | Significado |
+|---|---|
+| **Entidad** | Una tabla vista desde la API: qué operaciones admite, quién puede usarlas y qué columnas muestra. No describe la tabla; eso ya lo hace la base |
+| **Snapshot** | `schema.snapshot`: tablas, columnas y tipos, leídos de las migraciones y guardados como texto en el repositorio. Permite traducir sin una base de datos |
+| **Traducir** o **transpilar** | Convertir un `.f90f` en un `.f90` equivalente. Ocurre al compilar; en ejecución no hay intérprete |
+| **Código generado** | El `.f90` resultante. Se guarda en el repositorio y nunca se edita: se cambia el `.f90f` y se regenera |
+| **Operación** | `list`, `show`, `create`, `update` o `delete`. La que no se declara no existe: responde 405 o 404 |
+| **Acceso** | Quién puede usar una operación. Es obligatorio declararlo, para que nada quede público por olvido |
+| **Fila** (`<tabla>_row_t`) | Tipo Fortran con un campo por columna. Un campo sin asignar es `NULL` |
+| **Clave** | La clave primaria: una columna entera o `uuid` cuyo valor genera la base |
+| **Gancho** | Procedimiento propio que el código generado llama en un momento fijo. Se escribe en un submódulo, así regenerar nunca lo toca |
+| **Lambda** | `p => p%precio > 10`. `p` representa a la tabla y solo sirve para nombrar columnas |
+| **Cláusula** | Lo que sigue a una operación en su misma línea, separado por espacios: `list public page(20, 100)` |
+| **Marca de línea** | `# 12 "productos.f90f"` en el `.f90`. Hace que gfortran señale los errores en el archivo que escribiste |
+
+## Entidades
+
+El bloque va solo en la línea que lo abre y en la que lo cierra. Dentro, cada sentencia ocupa una línea;
+`&` la continúa y `!` comenta, como en Fortran. Las mayúsculas no importan. El orden tampoco, salvo que
+`filter`, `search` y `order_by` van después de `list`.
+
+### Estructura
+
+#### `entity`
+
+Abre el bloque de una tabla del snapshot y `end entity` lo cierra. Repetir el nombre al cerrar es optativo,
+pero si se escribe debe coincidir.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public
+end entity productos
+```
+
+- La tabla necesita una clave primaria de una sola columna, entera o `uuid`, que genere la base
+  (`GENERATED ... AS IDENTITY`, `serial` o un `DEFAULT`).
+- Hace falta al menos una operación.
+- `entity` no es palabra reservada fuera de esta forma: una variable `entity` sigue siendo válida.
+
+#### `path`
+
+Ruta base, obligatoria. `list` y `create` responden en ella; `show`, `update` y `delete`, en `<ruta>/{id}`.
+
+```f90f
+entity productos
+  path('/api/productos')
+  show public
+end entity
+```
+
+Empieza con `/` y solo lleva letras, dígitos, `/`, `-`, `_` y `.`. Va entre comillas simples o dobles.
+
+### Operaciones
+
+#### `list`
+
+`GET <ruta>`: devuelve filas por páginas. Admite [`page`](#page).
+
+```f90f
+entity productos
+  path('/api/productos')
+  list permission('catalogo.ver') page(20, 100)
+end entity
+```
+
+#### `show`
+
+`GET <ruta>/{id}`: devuelve una fila, o 404.
+
+```f90f
+entity productos
+  path('/api/productos')
+  show authenticated
+end entity
+```
+
+#### `create`
+
+`POST <ruta>` con un objeto JSON. Responde 201, la fila completa y `Location`.
+
+```f90f
+entity productos
+  path('/api/productos')
+  create permission('catalogo.editar')
+end entity
+```
+
+Son obligatorias las columnas `NOT NULL` sin `DEFAULT`. Si una de ellas está en `readonly` o `hidden` y no hay
+`hook(before_create)` que la asigne, `forge build` lo rechaza: esa operación nunca funcionaría.
+
+```f90f error
+entity productos
+  path('/api/productos')
+  create public
+  readonly(nombre)
+end entity
+```
+
+#### `update`
+
+`PATCH <ruta>/{id}`: cambia solo los campos enviados. `null` deja el campo en `NULL`, si la columna lo admite.
+Responde 200 con la fila completa.
+
+```f90f
+entity productos
+  path('/api/productos')
+  update permission('catalogo.editar')
+end entity
+```
+
+#### `delete`
+
+`DELETE <ruta>/{id}`: responde 204, 404 si no existe, o 409 si otra tabla la usa.
+
+```f90f
+entity productos
+  path('/api/productos')
+  delete permission('catalogo.editar')
+end entity
+```
+
+### Acceso
+
+Cada operación lleva exactamente una de estas tres cláusulas.
+
+#### `permission`
+
+Exige un permiso, que el usuario recibe por sus roles o el cliente de API por los suyos. Sin sesión
+responde 401; sin el permiso, 403.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list permission('catalogo.ver')
+end entity
+```
+
+`use_admin` registra el permiso en el catálogo al arrancar. El nombre lleva letras, dígitos, `.`, `-` y `_`.
+
+#### `authenticated`
+
+Basta con haber iniciado sesión.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list authenticated
+end entity
+```
+
+#### `public`
+
+Sin control de acceso. Hay que escribirlo: omitir el acceso es un error, no un permiso abierto.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public
+end entity
+```
+
+```f90f error
+entity productos
+  path('/api/productos')
+  list
+end entity
+```
+
+### Listado
+
+#### `page`
+
+`page(normal, máximo)`: filas por página si no se pide `?limit=`, y el tope de `?limit=`. Pedir más responde
+400. Sin esta cláusula vale `page(20, 100)`.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public page(10, 50)
+end entity
+```
+
+#### `filter`
+
+Columnas por las que se puede filtrar por igualdad: `?categoria_id=3&activo=true`. Varios filtros se suman (Y).
+Un valor de otro tipo responde 400.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public
+  filter(categoria_id, activo)
+end entity
+```
+
+Una columna oculta no se puede filtrar, porque probando valores se descubriría su contenido. Tampoco se admiten
+columnas llamadas `q`, `limit` u `offset`.
+
+```f90f error
+entity productos
+  path('/api/productos')
+  list public
+  hidden(costo)
+  filter(costo)
+end entity
+```
+
+#### `search`
+
+Columnas de texto en las que busca `?q=`: basta con que una lo contenga, sin distinguir mayúsculas. Los
+caracteres `%` y `_` se buscan tal cual.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public
+  search(nombre, descripcion)
+end entity
+```
+
+No usa un índice por sí sola: en tablas grandes conviene uno de trigramas (`pg_trgm`).
+
+#### `order_by`
+
+Orden de las filas, por una columna y, si se quiere, su sentido. Se puede repetir: la segunda desempata a la
+primera. En una entidad la clave se agrega siempre al final, para que las páginas no repitan ni salten filas.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public
+  order_by(categoria_id)
+  order_by(precio, descending)
+end entity
+```
+
+En una consulta recibe una lambda:
+
+```f90f
+q = from(productos)%order_by(p => p%precio, descending)
+```
+
+#### `ascending`
+
+De menor a mayor. Es lo normal, así que rara vez hace falta escribirlo.
+
+```f90f
+q = from(productos)%order_by(p => p%nombre, ascending)
+```
+
+#### `descending`
+
+De mayor a menor.
+
+```f90f
+q = from(productos)%order_by(p => p%creado_en, descending)
+```
+
+### Columnas
+
+Sin declarar nada, toda columna se muestra y se puede escribir, salvo la clave y las que calcula la base.
+
+| | Sale en las respuestas | El cliente la escribe | La ven los ganchos |
+|---|---|---|---|
+| Sin declarar | sí | sí | sí |
+| `readonly` | sí | no: 422 | sí, y pueden asignarla |
+| `hidden` | no | no: 422 | sí, y pueden asignarla |
+
+#### `readonly`
+
+El cliente la ve pero no la escribe. La llenan la base (`DEFAULT`) o un gancho.
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public
+  create authenticated
+  readonly(creado_por, creado_en)
+end entity
+```
+
+#### `hidden`
+
+No aparece en las respuestas, ni se acepta, ni se puede filtrar. Es también la forma de dejar fuera una columna de un
+[tipo sin soporte](#tipos).
+
+```f90f
+entity productos
+  path('/api/productos')
+  list public
+  hidden(costo)
+end entity
+```
+
+La clave no se puede ocultar.
+
+### Auditoría y ganchos
+
+#### `audit`
+
+Registra en `tf_audit_log` cada cambio que se completó, como `productos.creado`, `productos.modificado` o
+`productos.borrado`, con el usuario, la IP y el id.
+
+```f90f
+entity productos
+  path('/api/productos')
+  delete permission('catalogo.editar')
+  audit
+end entity
+```
+
+#### `hook`
+
+Declara qué reglas propias existen. El módulo generado define sus interfaces, y tú las implementas en un
+submódulo de `<tabla>_entity`. Si falta una, el enlazado falla.
+
+```f90f
+entity productos
+  path('/api/productos')
+  create public
+  update public
+  delete public
+  hook(validate, before_create)
+  hook(before_update, before_delete)
+end entity
+```
+
+```fortran
+submodule(productos_entity) productos_rules
+  implicit none
+contains
+  module subroutine productos_validate(row, error)
+    type(productos_row_t), intent(in) :: row
+    type(error_t), allocatable, intent(out) :: error
+    if (len_trim(row%nombre) == 0) call fail(error, 'productos.nombre_vacio', 'El nombre no puede estar vacío')
+  end subroutine productos_validate
+end submodule productos_rules
+```
+
+- Para rechazar, asigna `error` con `fail`. Responde 422 con ese mensaje; con el código `entity.forbidden`, 403.
+- El submódulo hereda lo que importa el módulo (`fail`, `error_t`, `request_t`...). No lo importes otra vez.
+- Un campo que admite nulos puede llegar sin asignar: consulta `allocated(row%campo)` antes de usarlo. En
+  `validate`, al crear, eso incluye a las columnas con `DEFAULT` que el cliente no envió.
+- Los ganchos `before_*` y el cambio comparten transacción: si el gancho escribe en otra tabla y algo falla, se
+  revierte todo.
+
+El ejemplo completo está en `examples/hola/src/catalog/productos_rules.f90`.
+
+#### `validate`
+
+`<tabla>_validate(row, error)`. Corre al crear y al modificar, después de `before_create` o `before_update`, con la
+fila como quedaría. No puede cambiarla. Las reglas que la base pueda imponer (`CHECK`, `UNIQUE`) van mejor en una
+migración, porque valen para cualquier programa que escriba en la tabla.
+
+```f90f
+entity productos
+  path('/api/productos')
+  create public
+  hook(validate)
+end entity
+```
+
+#### `before_create`
+
+`<tabla>_before_create(request, row, error)`. Corre antes de insertar y puede asignar campos, incluidos los `readonly` y
+los `hidden`: el autor, por ejemplo. Un campo obligatorio que el cliente sí puede escribir se exige antes de llegar aquí.
+
+```f90f
+entity productos
+  path('/api/productos')
+  create authenticated
+  readonly(creado_por)
+  hook(before_create)
+end entity
+```
+
+#### `before_update`
+
+`<tabla>_before_update(request, row, error)`. Recibe la fila con los cambios ya aplicados. De lo que asigne, se guardan
+los campos `readonly` y `hidden`, y los que envió el cliente; otros campos no se guardan.
+
+```f90f
+entity productos
+  path('/api/productos')
+  update authenticated
+  readonly(stock)
+  hook(before_update)
+end entity
+```
+
+#### `before_delete`
+
+`<tabla>_before_delete(request, row, error)`. Recibe la fila que se va a borrar, sin poder cambiarla.
+
+```f90f
+entity productos
+  path('/api/productos')
+  delete authenticated
+  hook(before_delete)
+end entity
+```
+
+## Consultas
+
+Una consulta es una asignación cuyo lado derecho empieza con `from(...)`. El destino es una variable `type(query_t)`,
+que después se ejecuta con `db_fetch(q, result, error)`. Los valores son variables Fortran corrientes y viajan como
+parámetros SQL: no hay texto donde inyectar.
+
+```f90f
+q = from(productos) &
+      %where(p => p%precio > minimo .and. p%nombre == busqueda) &
+      %order_by(p => p%precio, descending) &
+      %select(p => [p%nombre, p%precio]) &
+      %take(20) &
+      %skip(pagina*20)
+```
+
+[`order_by`](#order_by), [`ascending`](#ascending) y [`descending`](#descending) están en [Listado](#listado).
+
+#### `from`
+
+Tabla que se consulta: una variable de un tipo que extiende `table_t`. Las entidades ya la generan (`use productos_entity,
+only: productos`). Está reservado: en un `.f90f`, `a = from(b)` siempre es una consulta.
+
+```f90f
+q = from(productos)
+```
+
+#### `where`
+
+Condición, como lambda. Admite `==`, `/=`, `<`, `<=`, `>`, `>=`, `.and.`, `.or.`, `.not.`, y `is_null`, `is_not_null`, `like` e
+`ilike`. Repetirlo suma condiciones (Y).
+
+```f90f
+q = from(productos)%where(p => p%precio >= minimo .or. is_null(p%precio))%where(p => p%activo == visible)
+```
+
+#### `select`
+
+Columnas que se traen, entre corchetes; hasta 16. Sin `select` se traen todas.
+
+```f90f
+q = from(productos)%select(p => [p%id, p%nombre])
+```
+
+#### `take`
+
+Máximo de filas (`LIMIT`).
+
+```f90f
+q = from(productos)%take(10)
+```
+
+#### `skip`
+
+Filas que se saltan antes de empezar (`OFFSET`). Úsalo con `order_by`: sin un orden, PostgreSQL puede devolver las filas en
+cualquier secuencia.
+
+```f90f
+q = from(productos)%order_by(p => p%id)%take(10)%skip(30)
+```
+
+## Tipos
+
+| PostgreSQL | Snapshot | Campo Fortran | JSON |
+|---|---|---|---|
+| `text`, `varchar(n)`, `char(n)` | igual | `character(len=:)` | texto; `n` se mide en caracteres |
+| `smallint`, `integer` | igual | `integer` | número entero |
+| `bigint` | igual | `integer(int64)` | número entero |
+| `real`, `double precision` | `real`, `double` | `real(real64)` | número; `NaN` e infinito salen como `null` |
+| `numeric(p, s)` | igual | `character(len=:)` | **texto**: `"10.50"`, para no perder exactitud |
+| `boolean` | igual | `logical` | `true` o `false` |
+| `date` | igual | `character(len=:)` | texto, `"2026-12-30"` |
+| `timestamptz` | igual | `character(len=:)` | texto RFC 3339, `"2026-12-30T13:09:00-03:00"` |
+| `timestamp` | igual | `character(len=:)` | texto sin zona, `"2026-12-30T13:09:00"` |
+| `uuid` | igual | `character(len=:)` | texto |
+| Cualquier otro (`jsonb`, arreglos, enumerados...) | su nombre | ninguno | sin soporte: hay que declararlo `hidden` |
+
+Todos los campos son `allocatable`. JavaScript redondea los enteros de más de 2⁵³: si un `bigint` puede llegar ahí, el
+cliente debe leerlo con cuidado.
+
+## Qué se genera
+
+De `entity productos` en `productos.f90f` sale `productos.f90`, con el módulo `productos_entity`:
+
+| Nombre | Qué es |
+|---|---|
+| `register_productos(app)` | Registra las rutas. Se llama en `main` |
+| `productos` | La tabla, para consultas propias |
+| `init_productos()` | Prepara `productos`. Ya lo hace `register_productos`; hace falta solo si se consulta sin registrar las rutas |
+| `productos_t` | Tipo de la tabla, con sus columnas |
+| `productos_row_t` | Tipo de una fila |
+| `productos_validate`, `productos_before_create`... | Interfaces de los ganchos declarados |
+
+Una columna llamada `init` o `column` lleva un guion bajo en Fortran (`row%init_`), porque `table_t` ya usa esos nombres. En
+JSON y en SQL conserva el suyo.
+
+## La API que resulta
+
+`list` responde:
+
+```json
+{"items": [{"id": 1, "nombre": "Pan"}], "limit": 20, "offset": 0, "has_more": false}
+```
+
+Los errores van en `application/problem+json`:
+
+| Estado | Cuándo |
+|---|---|
+| 400 | JSON mal formado, o `limit`, `offset` o un filtro inválido |
+| 401, 403 | Sin sesión, o sin permiso; también un gancho que falla con `entity.forbidden` |
+| 404 | No existe, o el id no tiene la forma de la clave |
+| 405 | Operación que la entidad no declara |
+| 409 | Valor repetido (`UNIQUE`), referencia inexistente o fila en uso |
+| 415 | Falta `Content-Type: application/json` |
+| 422 | Campo faltante, de otro tipo, demasiado largo o que no se puede escribir; un `CHECK`; una regla propia |
+| 503 | La base no responde o tardó demasiado |
+
+Los mensajes de la base van al log y nunca al cliente. Un campo desconocido se rechaza en vez de ignorarse.
+
+## Comandos
+
+Se corren desde `tools/forge`, con `fpm run forge -- <comando>`.
+
+| Comando | Qué hace |
+|---|---|
+| `schema [app...]` | Aplica `app/migrations` en un esquema temporal de `DATABASE_URL`, escribe `app/schema.snapshot` y borra el esquema |
+| `build [rutas...]` | Traduce cada `.f90f` al `.f90` de al lado, con el `schema.snapshot` más cercano hacia arriba |
+| `transpile` | Nombre anterior de `build` |
+| `--check` | Con `schema` o `build`: no escribe y falla si algo está desfasado. Lo usa la CI |
+
+Al cambiar una tabla: agrega la migración, corre `schema`, corre `build` y compila. Usa una base de desarrollo: una
+migración que nombre otro esquema (`public.x`) actuaría sobre él.
+
+## Formato de `schema.snapshot`
+
+Lo escribe `forge schema`; no se edita. Una línea por columna, para que un cambio se lea bien en un diff.
+
+```
+version 1
+
+table productos
+  column id bigint not_null generated primary_key
+  column categoria_id bigint references(categorias.id)
+```
+
+| Palabra | Significado |
+|---|---|
+| `version 1` | Versión del formato |
+| `table` | Empieza una tabla. Las del framework (`tf_*`) no se incluyen |
+| `column` | Nombre y tipo de una columna |
+| `not_null` | No admite nulos |
+| `default` | Tiene un valor por defecto: no es obligatoria al crear |
+| `generated` | La genera la base (identidad, `serial` o calculada): no se escribe |
+| `primary_key` | Es parte de la clave primaria |
+| `references(tabla.columna)` | Clave foránea de una columna |
+
+## Gramática
+
+`{x}` es cero o más veces, `[x]` es optativo, y lo que va entre comillas es literal.
+
+```
+entidad     = "entity" tabla NL { sentencia NL } "end" "entity" [tabla]
+sentencia   = "path" "(" texto ")"
+            | operacion { clausula }
+            | ("filter" | "search" | "readonly" | "hidden") "(" columna { "," columna } ")"
+            | "order_by" "(" columna [ "," sentido ] ")"
+            | "hook" "(" gancho { "," gancho } ")"
+            | "audit"
+operacion   = "list" | "show" | "create" | "update" | "delete"
+clausula    = "permission" "(" texto ")" | "authenticated" | "public" | "page" "(" entero "," entero ")"
+sentido     = "ascending" | "descending"
+gancho      = "validate" | "before_create" | "before_update" | "before_delete"
+
+consulta    = destino "=" "from" "(" tabla ")" { "%" metodo }
+metodo      = "where" "(" lambda ")"
+            | "order_by" "(" lambda [ "," sentido ] ")"
+            | "select" "(" nombre "=>" "[" columnas "]" ")"
+            | ("take" | "skip") "(" expresion ")"
+lambda      = nombre "=>" expresion
+```
+
+## Límites
+
+- Una entidad por tabla. No hay relaciones anidadas: `categoria_id` sale como número, no como objeto.
+- Los filtros son solo por igualdad. Para rangos u otras condiciones, escribe una ruta propia con una consulta.
+- `list` no informa el total de filas, solo si hay más.
+- Dos `PATCH` simultáneos a campos distintos conviven; al mismo campo, queda el último.
+- No hay claves compuestas ni de texto libre.
+- La tabla no puede llamarse como algo que el código generado usa (`request`, `row`, `error`...); `forge build` lo avisa.

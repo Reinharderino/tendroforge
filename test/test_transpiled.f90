@@ -1,4 +1,5 @@
-! GENERADO por forge transpile desde test_transpiled.f90f. No editar: cambia el .f90f.
+! GENERADO por forge build desde test_transpiled.f90f. No editar: cambia el .f90f.
+# 1 "test_transpiled.f90f"
 !> El camino completo: este .f90f pasa por forge transpile, el .f90 generado compila y consulta
 !> PostgreSQL (DATABASE_URL). Si alguien edita uno sin el otro, `forge transpile --check` falla.
 program test_transpiled
@@ -57,6 +58,7 @@ contains
     call q%from(productos)
     call q%where(productos%precio > minimo .and. ilike(productos%nombre, '%'//busqueda//'%'))
     call q%select(productos%nombre, productos%precio)
+# 58 "test_transpiled.f90f"
     call db_fetch(q, result, error)
     call check('filtra con variables capturadas', .not. allocated(error) .and. result%rows() == 1)
     if (result%rows() == 1) call check_text('fila esperada', result%as_text(1, 'nombre'), 'Pan amasado')
@@ -66,6 +68,7 @@ contains
     call q%where(productos%precio >= 1000.0_real64 .or. productos%nombre == 'Pan')
     call q%order_by(productos%precio, descending=.true.)
     call q%limit(2)
+# 66 "test_transpiled.f90f"
     call db_fetch(q, result, error)
     call check('ordena y limita', .not. allocated(error) .and. result%rows() == 2)
     if (result%rows() == 2) call check_text('el mas caro primero', result%as_text(1, 'nombre'), 'Queso')
@@ -74,6 +77,7 @@ contains
     call q%reset()
     call q%from(productos)
     call q%where(productos%nombre == busqueda)
+# 72 "test_transpiled.f90f"
     call db_fetch(q, result, error)
     call check('un valor hostil es solo un valor', .not. allocated(error) .and. result%rows() == 1)
   end subroutine run_queries

@@ -1,10 +1,14 @@
 name = "forge"
 version = "0.1.0"
-description = "CLI de TendroForge: transpila .f90f a Fortran (y en la etapa 5, scaffold)"
+description = "CLI de TendroForge: lee el esquema de la base y traduce .f90f a Fortran"
 
 [build]
 auto-executables = true
 auto-tests = true
+
+# Para `forge schema`: las migraciones se aplican con el mismo motor que usa la app al arrancar.
+[dependencies]
+tendroforge = { path = "../.." }
 
 [fortran]
 implicit-typing = false

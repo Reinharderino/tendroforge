@@ -1,0 +1,12 @@
+!> CRUD de categorías, sin reglas propias.
+entity categorias
+  path('/api/categorias')
+  list permission('catalogo.ver')
+  show permission('catalogo.ver')
+  create permission('catalogo.editar')
+  update permission('catalogo.editar')
+  delete permission('catalogo.editar')
+  search(nombre)
+  order_by(nombre)
+  audit
+end entity categorias

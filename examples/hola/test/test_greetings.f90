@@ -13,5 +13,8 @@ program test_greetings
   if (error%code /= 'greetings.name_required') error stop 'codigo de error incorrecto'
   call greet(repeat('a', 81), greeting, error)
   if (.not. allocated(error)) error stop 'el nombre largo debe fallar'
+  ! gfortran no libera los allocatable del programa principal, y valgrind los contaría como fuga.
+  deallocate (error)
+  if (allocated(greeting)) deallocate (greeting)
   print '(a)', 'greetings: correcto'
 end program test_greetings

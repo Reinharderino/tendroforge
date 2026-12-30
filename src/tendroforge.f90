@@ -16,6 +16,8 @@ module tendroforge
   use tendroforge_cors, only: use_cors
   use tendroforge_database, only: db_begin, db_commit, db_execute, db_query, db_rollback, result_t, sql_params_t, &
                                   use_database
+  use tendroforge_entity, only: json_add, like_pattern, load_timestamp, load_value, read_field, read_filter, read_key, &
+                                read_object, read_page, respond_error, set_value
   use tendroforge_error, only: error_t, fail
   use tendroforge_health, only: add_readiness_check, register_health
   use tendroforge_http, only: request_t, response_t

@@ -4,7 +4,7 @@ program test_transpile
 
   character(len=*), parameter :: NL = achar(10)
   character(len=*), parameter :: HEADER = &
-    '! GENERADO por forge transpile desde ejemplo.f90f. No editar: cambia el .f90f.'//NL
+    '! GENERADO por forge build desde ejemplo.f90f. No editar: cambia el .f90f.'//NL
   integer :: passed = 0, failed = 0
 
   call expect('Fortran normal pasa intacto', &
