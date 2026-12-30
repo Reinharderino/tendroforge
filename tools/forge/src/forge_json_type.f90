@@ -78,10 +78,11 @@ contains
     do while (cursor <= len(word))
       attribute = to_lower(trim(adjustl(next_part(word, cursor))))
       select case (attribute)
-      case ('json')
+      case ('json', 'sealed')  ! sealed se comprueba en forge_types
       case ('public', 'private'); attributes = attributes//', '//attribute
       case default
-        message = 'un type json solo admite además public o private; se recibió "'//attribute//'"'
+        message = 'un type json solo admite además sealed, public o private; se recibió "'//attribute//'"'
+        if (index(attribute, 'implements') == 1) message = 'un type json solo lleva campos: no puede cumplir una interfaz'
         return
       end select
     end do

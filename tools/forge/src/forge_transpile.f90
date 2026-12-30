@@ -5,12 +5,15 @@
 !> - `type, json :: nombre` (forge_json_type);
 !> - `json(campo=valor, ...)` (forge_json_value);
 !> - `handler`, `try call`, `x = request%json()` y sus hermanas (forge_flow);
-!> - `x = db%query(...)` y sus hermanas (forge_db).
+!> - `x = db%query(...)` y sus hermanas (forge_db);
+!> - `interface`, `implements`, `sealed` y `match` (forge_contract), que se comprueban con lo que se sabe
+!>   de los tipos del proyecto (forge_types).
 !>
 !> El significado de cada palabra está en docs/GLOSARIO.md.
 !>
 !> En un .f90f, `from` está reservado: `a = from(b)` siempre es una consulta.
 module forge_transpile
+  use forge_contract, only: close_match, is_interface_type, is_match, open_match, scope_t, translate_interface, translate_type
   use forge_db, only: is_db, translate_db
   use forge_entity, only: is_entity, translate_entity
   use forge_flow, only: close_handler, context_t, is_handler, is_request_read, is_try, open_handler, track_context, &
@@ -20,6 +23,7 @@ module forge_transpile
   use forge_query, only: is_query, translate_query
   use forge_schema, only: schema_t
   use forge_text, only: NL, count_lines, emit, next_statement, next_word, number_text, skip_spaces
+  use forge_types, only: project_t
   implicit none
   private
   public :: transpile_text
@@ -31,12 +35,17 @@ contains
   !> directorio desde el que se invoca, para que `--check` sea estable. `schema` hace falta solo si hay
   !> un bloque `entity`. Con `markers`, el archivo lleva marcas `# línea "archivo"`: gfortran las
   !> entiende sin -cpp y sus errores señalan la línea del .f90f, que es la que hay que corregir.
-  subroutine transpile_text(name, input, output, error, header_name, schema, markers)
+  !> `project` son los tipos de todos los archivos; sin él, solo se conocen los de `input`.
+  subroutine transpile_text(name, input, output, error, header_name, schema, markers, project)
     character(len=*), intent(in) :: name, input
     character(len=:), allocatable, intent(out) :: output, error
     character(len=*), intent(in), optional :: header_name
     type(schema_t), intent(in), optional :: schema
     logical, intent(in), optional :: markers
+    type(project_t), intent(in), optional, target :: project
+    type(project_t), target :: own
+    type(project_t), pointer :: known
+    type(scope_t) :: scope
     character(len=:), allocatable :: source_name, target_name, code, raw, indent, lhs, rest, generated, message, procedures, &
                                      pending
     type(context_t) :: context
@@ -45,6 +54,12 @@ contains
 
     marked = .false.
     if (present(markers)) marked = markers
+    if (present(project)) then
+      known => project
+    else
+      call own%scan(name, input)
+      known => own
+    end if
     if (present(header_name)) then
       allocate (source_name, source=header_name)  ! con `=`, gfortran cree que podría estar sin asignar
     else
@@ -57,6 +72,7 @@ contains
     line_number = 0
     if (marked) output = output//marker(1, source_name)
     call context%reset()
+    call scope%reset()
     json_types = has_json_type(input)
     json_values = has_json_value(input)
     pending = ''         ! procedimientos de los type json, a la espera del contains del módulo
@@ -75,6 +91,11 @@ contains
         end if
       end if
 
+      call scope%track(code, known, message, error_line)
+      if (len(message) > 0) then
+        error = name//':'//number_text(error_line)//': '//message
+        return
+      end if
       if (is_entity(code)) then
         if (.not. present(schema)) then
           error = name//':'//number_text(first_line)//': un bloque entity necesita schema.snapshot en '// &
@@ -99,6 +120,34 @@ contains
         end if
         pending = pending//procedures
         call add_generated()
+      else if (is_interface_type(code)) then
+        if (.not. in_module) then
+          error = name//':'//number_text(first_line)//': una interfaz va en la parte de declaraciones de un módulo'
+          return
+        end if
+        call translate_interface(input, position, line_number, code, indent, generated, message, error_line)
+        if (len(message) > 0) then
+          error = name//':'//number_text(error_line)//': '//message
+          return
+        end if
+        call add_generated()
+      else if (translate_type(code, indent, generated, message)) then
+        if (fails()) return
+        raw = generated
+        call follow_module()
+        if (marked) output = output//marker(line_number + 1, source_name)
+      else if (is_match(code)) then
+        call open_match(code, indent, first_line, known, scope, generated, message)
+        if (fails()) return
+        call track_context(code, context)
+        call add_at_source()
+      else if (close_match(code, indent, known, scope, generated, message, error_line)) then
+        if (len(message) > 0) then
+          if (error_line == 0) error_line = first_line
+          error = name//':'//number_text(error_line)//': '//message
+          return
+        end if
+        call add_at_source()
       else if (is_query(code, lhs, rest)) then
         call translate_query(rest, lhs, indent, generated, message)
         if (fails()) return
@@ -137,6 +186,8 @@ contains
       error = name//':'//number_text(context%handler_line)//': falta end handler '//context%handler
     else if (len(pending) > 0) then
       error = name//':'//number_text(line_number)//': el módulo debe cerrarse con end module'
+    else
+      call known%check(name, error)
     end if
 
   contains

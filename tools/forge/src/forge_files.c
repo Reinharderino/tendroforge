@@ -1,5 +1,6 @@
 /*
- * Fortran no tiene forma estándar de listar directorios: esto busca los .f90f bajo una ruta.
+ * Fortran no tiene forma estándar de listar directorios: esto busca los .f90f bajo una ruta, y también los .f90 si
+ * se pide: forge los mira para comprobar los tipos sellados.
  * Salta build/ y los directorios ocultos (.git, por ejemplo).
  */
 #include <dirent.h>
@@ -7,7 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-struct list { char **paths; size_t count, capacity; };
+struct list { char **paths; size_t count, capacity; int plain; };
 
 static int add(struct list *list, const char *path)
 {
@@ -28,6 +29,11 @@ static int ends_with(const char *text, const char *suffix)
     return length >= suffix_length && strcmp(text + length - suffix_length, suffix) == 0;
 }
 
+static int wanted(const struct list *list, const char *path)
+{
+    return ends_with(path, ".f90f") || (list->plain && ends_with(path, ".f90"));
+}
+
 static int walk(struct list *list, const char *directory)
 {
     DIR *handle = opendir(directory);
@@ -45,7 +51,7 @@ static int walk(struct list *list, const char *directory)
         struct stat info;
         if (stat(path, &info) == 0) {
             if (S_ISDIR(info.st_mode)) ok = walk(list, path);
-            else if (S_ISREG(info.st_mode) && ends_with(path, ".f90f")) ok = add(list, path);
+            else if (S_ISREG(info.st_mode) && wanted(list, path)) ok = add(list, path);
         }
         free(path);
     }
@@ -56,12 +62,12 @@ static int walk(struct list *list, const char *directory)
 static int compare(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 /* Rutas ordenadas, separadas por "\n". Libera el resultado con forge_free. NULL si no hubo memoria. */
-char *forge_find_sources(const char *root)
+char *forge_find_sources(const char *root, int plain)
 {
-    struct list list = {0};
+    struct list list = {.plain = plain};
     struct stat info;
     int ok = 1;
-    if (stat(root, &info) == 0 && S_ISREG(info.st_mode)) ok = ends_with(root, ".f90f") ? add(&list, root) : 1;
+    if (stat(root, &info) == 0 && S_ISREG(info.st_mode)) ok = wanted(&list, root) ? add(&list, root) : 1;
     else ok = walk(&list, root);
     if (ok && list.count > 0) qsort(list.paths, list.count, sizeof *list.paths, compare);
 

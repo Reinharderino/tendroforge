@@ -42,6 +42,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
   el handler.
 - Lo mismo para la base (`productos = db%query(sql, a, b)`, `db%one`, `db%value`, `db%run`), los formularios (`request%form()`) y los
   parámetros con tipo (`request%int('id')`).
+- Contratos que se comprueban al traducir, como en TypeScript: `type, interface`, `implements(a_t, b_t)`, `sealed` en tipos y
+  procedimientos, y `match`, que exige cubrir todos los casos.
 - CRUD desde la base: un bloque `entity` de unas 15 líneas en un `.f90f` genera la API JSON de una tabla
   (permisos, filtros, búsqueda, páginas, validación, auditoría) y, con `pages`, su interfaz HTML sin JavaScript, con reglas propias en un submódulo aparte.
 - Lectura de JSON estricta (RFC 8259) con JSON Pointer: rechaza claves duplicadas, UTF-8 inválido y
@@ -56,7 +58,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 
 ## Qué se comprobó
 
-- 881 comprobaciones del framework, 454 de `forge` (281 son del glosario), las pruebas del catálogo y del saludo de ejemplo y
+- 887 comprobaciones del framework, 538 de `forge` (303 son del glosario), las pruebas del catálogo y del saludo de ejemplo y
   las de punta a punta: todas pasan. Las unitarias y las del ejemplo, bajo valgrind.
 - Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers
   con la base activa.

@@ -7,18 +7,20 @@
 !> la CI. Sin rutas, trabajan en el directorio actual. `forge transpile` es el nombre anterior de `build`
 !> y sigue funcionando.
 program forge
-  use, intrinsic :: iso_c_binding, only: c_associated, c_char, c_f_pointer, c_null_char, c_ptr, c_size_t
+  use, intrinsic :: iso_c_binding, only: c_associated, c_char, c_f_pointer, c_int, c_null_char, c_ptr, c_size_t
   use, intrinsic :: iso_fortran_env, only: error_unit, output_unit
   use forge_schema, only: SNAPSHOT_NAME, parse_schema, schema_t
   use forge_schema_export, only: export_schema
   use forge_transpile, only: transpile_text
+  use forge_types, only: project_t
   use tendroforge_error, only: error_t
   implicit none
 
   interface
-    type(c_ptr) function forge_find_sources(root) bind(C)
-      import :: c_char, c_ptr
+    type(c_ptr) function forge_find_sources(root, plain) bind(C)
+      import :: c_char, c_int, c_ptr
       character(kind=c_char), intent(in) :: root(*)
+      integer(c_int), value :: plain
     end function forge_find_sources
     subroutine forge_free(memory) bind(C)
       import :: c_ptr
@@ -31,7 +33,8 @@ program forge
   end interface
 
   character(len=:), allocatable :: command, argument
-  logical :: check, any_root, failed
+  type(project_t) :: project
+  logical :: check, failed
   integer :: i
 
   if (command_argument_count() < 1) call usage()
@@ -39,7 +42,6 @@ program forge
   if (command /= 'build' .and. command /= 'transpile' .and. command /= 'schema') call usage()
 
   check = .false.
-  any_root = .false.
   failed = .false.
   do i = 2, command_argument_count()
     argument = argument_text(i)
@@ -49,13 +51,9 @@ program forge
       call usage()
     end if
   end do
-  do i = 2, command_argument_count()
-    argument = argument_text(i)
-    if (argument == '--check') cycle
-    any_root = .true.
-    call process_argument(argument)
-  end do
-  if (.not. any_root) call process_argument('.')
+  ! Un tipo sellado o una interfaz pueden estar en cualquier archivo: antes de traducir se leen todos.
+  if (command /= 'schema') call process_arguments(scan_root)
+  call process_arguments(process_argument)
   if (failed) stop 1, quiet=.true.
 
 contains
@@ -74,6 +72,25 @@ contains
     allocate (character(len=length) :: text)
     call get_command_argument(position, text)
   end function argument_text
+
+  subroutine process_arguments(process)
+    interface
+      subroutine process(path)
+        character(len=*), intent(in) :: path
+      end subroutine process
+    end interface
+    character(len=:), allocatable :: path
+    integer :: position
+    logical :: any_root
+    any_root = .false.
+    do position = 2, command_argument_count()
+      path = argument_text(position)
+      if (path == '--check') cycle
+      any_root = .true.
+      call process(path)
+    end do
+    if (.not. any_root) call process('.')
+  end subroutine process_arguments
 
   subroutine process_argument(path)
     character(len=*), intent(in) :: path
@@ -136,12 +153,30 @@ contains
 
   subroutine process_root(root)
     character(len=*), intent(in) :: root
+    call each_source(root, 0_c_int, process_file)
+    call each_source(root, 1_c_int, check_plain_file)
+  end subroutine process_root
+
+  subroutine scan_root(root)
+    character(len=*), intent(in) :: root
+    call each_source(root, 1_c_int, scan_file)
+  end subroutine scan_root
+
+  !> Llama a `process` con cada .f90f bajo `root`; con `plain`, también con cada .f90.
+  subroutine each_source(root, plain, process)
+    character(len=*), intent(in) :: root
+    integer(c_int), intent(in) :: plain
+    interface
+      subroutine process(source)
+        character(len=*), intent(in) :: source
+      end subroutine process
+    end interface
     character(len=:), allocatable :: paths
     type(c_ptr) :: found
     character(kind=c_char), pointer :: characters(:)
     integer :: start, finish, length, i
 
-    found = forge_find_sources(root//c_null_char)
+    found = forge_find_sources(root//c_null_char, plain)
     if (.not. c_associated(found)) error stop 'forge: sin memoria'
     length = int(strlen(found))
     allocate (character(len=length) :: paths)
@@ -156,10 +191,37 @@ contains
     start = 1
     do while (start <= len(paths))
       finish = start + index(paths(start:), achar(10)) - 2
-      call process_file(paths(start:finish))
+      call process(paths(start:finish))
       start = finish + 2
     end do
-  end subroutine process_root
+  end subroutine each_source
+
+  !> Un .f90 generado no cuenta: vale su .f90f.
+  logical function is_generated(source)
+    character(len=*), intent(in) :: source
+    inquire (file=source//'f', exist=is_generated)
+  end function is_generated
+
+  subroutine scan_file(source)
+    character(len=*), intent(in) :: source
+    character(len=:), allocatable :: text
+    logical :: exists
+    if (is_generated(source)) return
+    call read_file(source, text, exists)
+    call project%scan(source, text)
+  end subroutine scan_file
+
+  !> Un .f90 corriente no se traduce, pero tampoco puede extender un tipo sellado de otro módulo.
+  subroutine check_plain_file(source)
+    character(len=*), intent(in) :: source
+    character(len=:), allocatable :: error
+    if (source(len(source):) == 'f') return
+    if (is_generated(source)) return
+    call project%check(source, error)
+    if (len(error) == 0) return
+    write (error_unit, '(a)') error
+    failed = .true.
+  end subroutine check_plain_file
 
   subroutine process_file(source)
     character(len=*), intent(in) :: source
@@ -171,9 +233,10 @@ contains
     call find_snapshot(source, schema, exists, error)
     if (len(error) == 0) then
       if (exists) then
-        call transpile_text(source, input, output, error, header_name=base_name(source), schema=schema, markers=.true.)
+        call transpile_text(source, input, output, error, header_name=base_name(source), schema=schema, markers=.true., &
+                            project=project)
       else
-        call transpile_text(source, input, output, error, header_name=base_name(source), markers=.true.)
+        call transpile_text(source, input, output, error, header_name=base_name(source), markers=.true., project=project)
       end if
     end if
     if (len(error) > 0) then

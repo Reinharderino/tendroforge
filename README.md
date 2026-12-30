@@ -415,6 +415,31 @@ fpm run forge -- build --check ../..    # falla si alguno quedó desfasado (lo c
 El `.f90` generado se commitea, así fpm, el editor y Docker funcionan sin la CLI. Nunca se edita a mano. Lleva marcas de
 línea para que los errores de gfortran señalen el `.f90f`.
 
+
+### Contratos y tipos sellados
+
+Como TypeScript sobre JavaScript: se comprueban al traducir y no cuestan nada en ejecución.
+
+```fortran
+type, interface, sealed :: pago_t             ! solo su módulo puede implementarla
+  subroutine cobrar(monto)
+    real(real64), intent(in) :: monto
+  end subroutine cobrar
+end type pago_t
+
+type, implements(pago_t) :: tarjeta_t         ! si falta cobrar, o tiene otra firma, no se traduce
+contains
+  procedure, sealed :: cobrar => cobrar_tarjeta
+end type tarjeta_t
+
+match (pago)                                  ! si falta un tipo, tampoco
+  type is (tarjeta_t)
+    ...
+end match
+```
+
+Reglas y ejemplos completos en el [glosario](docs/GLOSARIO.md#contratos-y-tipos-sellados).
+
 ## Desplegar
 
 - **Kubernetes:** `deploy/kubernetes.yaml`. Reemplaza `REGISTRY` y `TAG`.

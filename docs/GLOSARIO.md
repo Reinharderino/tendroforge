@@ -1,7 +1,7 @@
 # Glosario del lenguaje `.f90f`
 
-Un archivo `.f90f` es Fortran con cinco extensiones: **handlers** (`handler`, `try`, `request%...()`), **tipos JSON**
-(`type, json`), **base de datos** (`db%query(...)`), **consultas** (`from(...)%where(...)`) y **entidades** (`entity ... end entity`). `forge build` las traduce a Fortran
+Un archivo `.f90f` es Fortran con seis extensiones: **handlers** (`handler`, `try`, `request%...()`), **tipos JSON**
+(`type, json`), **base de datos** (`db%query(...)`), **contratos** (`interface`, `sealed`, `match`), **consultas** (`from(...)%where(...)`) y **entidades** (`entity ... end entity`). `forge build` las traduce a Fortran
 antes de compilar; el resto del archivo pasa intacto. Este documento define cada palabra que agregan.
 
 > Las pruebas de `forge` comprueban este archivo: cada palabra del lenguaje debe tener su entrada, no
@@ -13,6 +13,7 @@ antes de compilar; el resto del archivo pasa intacto. Este documento define cada
 - [Parámetros y formularios](#parámetros-y-formularios)
 - [JSON](#json)
 - [Base de datos](#base-de-datos)
+- [Contratos y tipos sellados](#contratos-y-tipos-sellados)
 - [Entidades](#entidades): [estructura](#estructura), [operaciones](#operaciones), [acceso](#acceso),
   [listado](#listado), [columnas](#columnas), [auditoría y ganchos](#auditoría-y-ganchos),
   [páginas](#páginas)
@@ -42,6 +43,10 @@ antes de compilar; el resto del archivo pasa intacto. Este documento define cada
 | [`one`](#one) | `db` | Consulta que llena un objeto, o responde 404 |
 | [`value`](#value) | `db` | Consulta que da un valor suelto |
 | [`run`](#run) | `db` | Ejecuta un `insert`, `update` o `delete` |
+| [`interface`](#interface) | `type` | Contrato: qué procedimientos debe tener un tipo |
+| [`implements`](#implements) | `type` | El tipo promete cumplir uno o varios contratos |
+| [`sealed`](#sealed) | `type` y `procedure` | Nadie lo extiende fuera de su módulo, o nadie lo redefine |
+| [`match`](#match) | procedimiento | Un caso por tipo, y tienen que estar todos |
 | [`entity`](#entity) | archivo | Abre el bloque que expone una tabla |
 | [`path`](#path) | entidad | Ruta base de la API |
 | [`list`](#list) | entidad | `GET` de varias filas, por páginas |
@@ -432,6 +437,179 @@ end subroutine archivar
 
 Para que varias sentencias valgan juntas, van entre `try call db_begin()` y `try call db_commit()`. Si algo falla en medio, se revierte
 todo.
+
+## Contratos y tipos sellados
+
+Funcionan como los tipos de TypeScript sobre JavaScript: `forge build` lee todos los archivos bajo la ruta que le das, comprueba las
+reglas y genera Fortran corriente, donde no queda rastro de ellas. Un incumplimiento es un error con su archivo y su línea:
+
+```
+pagos.f90f:12: tarjeta_t no cumple pago_t: falta cobrar(monto, recibo)
+pagos.f90f:40: match no cubre todos los casos de pago_t: falta efectivo_t
+otro.f90:4: efectivo_t es sealed: solo se puede extender en su módulo, pagos
+```
+
+#### `interface`
+
+Los procedimientos que debe tener un tipo. No se escribe `self`: `forge` lo agrega, con `intent(inout)` en una `subroutine` e
+`intent(in)` en una `function`. Si necesitas otro, declara `self` como primer argumento.
+
+```f90f
+module pagos
+  use, intrinsic :: iso_fortran_env, only: real64
+  implicit none
+
+  type, interface :: pago_t
+    subroutine cobrar(monto, recibo)
+      real(real64), intent(in) :: monto
+      character(len=:), allocatable, intent(out) :: recibo
+    end subroutine cobrar
+
+    integer function cuotas()
+    end function cuotas
+  end type pago_t
+end module pagos
+```
+
+- Va en la parte de declaraciones de un módulo y solo lleva `subroutine` y `function`, sin campos.
+- Puede ampliar otra: `type, interface, extends(pago_t) :: pago_con_cuotas_t`.
+- Una variable que acepta cualquiera que la cumpla se declara `class(pago_t)`, y `call pago%cobrar(...)` llama al del tipo real.
+
+#### `implements`
+
+El tipo promete cumplir los contratos que nombra. Se comprueba que tenga cada procedimiento, propio o heredado, y que coincidan el
+nombre, el tipo y los atributos de cada argumento, y el resultado.
+
+```f90f
+module formas
+  implicit none
+
+  type, interface :: con_area_t
+    real function area()
+    end function area
+  end type con_area_t
+
+  type, interface :: con_nombre_t
+    function nombre() result(texto)
+      character(len=:), allocatable :: texto
+    end function nombre
+  end type con_nombre_t
+
+  type, implements(con_area_t, con_nombre_t) :: cuadrado_t
+    real :: lado = 1
+  contains
+    procedure :: area => area_cuadrado
+    procedure :: nombre => nombre_cuadrado
+  end type cuadrado_t
+
+contains
+
+  real function area_cuadrado(self)
+    class(cuadrado_t), intent(in) :: self
+    area_cuadrado = self%lado**2
+  end function area_cuadrado
+
+  function nombre_cuadrado(self) result(texto)
+    class(cuadrado_t), intent(in) :: self
+    character(len=:), allocatable :: texto
+    texto = 'cuadrado'
+  end function nombre_cuadrado
+end module formas
+```
+
+- **El orden importa.** Fortran tiene herencia simple: solo la primera interfaz se puede usar como `class(con_area_t)`. Las demás se
+  comprueban y no dejan nada en el Fortran generado. Si el tipo ya tiene `extends(...)`, eso vale para todas.
+- Un tipo `abstract` puede dejar procedimientos pendientes para quien lo extienda.
+- Un `type, json` no lleva procedimientos, así que no puede cumplir una interfaz.
+
+#### `sealed`
+
+En un tipo o una interfaz: solo se puede extender o implementar **en su mismo módulo**, submódulos incluidos. Un tipo sellado sin hijos
+en su módulo queda cerrado del todo, como en C#. En un procedimiento: quien herede no puede redefinirlo.
+
+```f90f
+module cuentas
+  implicit none
+
+  type, sealed :: saldo_t
+    integer :: centavos = 0
+  contains
+    procedure, sealed :: abonar
+  end type saldo_t
+
+contains
+
+  subroutine abonar(self, centavos)
+    class(saldo_t), intent(inout) :: self
+    integer, intent(in) :: centavos
+    self%centavos = self%centavos + centavos
+  end subroutine abonar
+end module cuentas
+```
+
+- Se combina con lo demás: `type, interface, sealed`, `type, abstract, sealed`, `type, json, sealed`, `type, sealed, implements(x_t)`.
+- También se revisan los `.f90` corrientes que estén bajo la ruta de `forge build`.
+- Las funciones de un módulo no llevan `sealed`: en Fortran ya no se pueden redefinir. Para esconderlas está `private`.
+
+#### `match`
+
+Elige según el tipo real, y obliga a cubrir todos los que existen. Si mañana agregas otro medio de pago, `forge build` señala cada
+`match` que hay que completar.
+
+```f90f
+module cobros
+  use, intrinsic :: iso_fortran_env, only: real64
+  implicit none
+
+  type, abstract, sealed :: medio_t
+  end type medio_t
+  type, extends(medio_t) :: tarjeta_t
+    character(len=:), allocatable :: numero
+  end type tarjeta_t
+  type, extends(medio_t) :: efectivo_t
+    real(real64) :: recibido = 0
+  end type efectivo_t
+
+contains
+
+  function describir(medio) result(texto)
+    class(medio_t), intent(in) :: medio
+    character(len=:), allocatable :: texto
+    match (medio)
+      type is (tarjeta_t)
+        texto = 'tarjeta '//medio%numero
+      type is (efectivo_t)
+        texto = 'efectivo'
+    end match
+  end function describir
+end module cobros
+```
+
+Este no se traduce, porque falta `efectivo_t`:
+
+```f90f error
+module cobros
+  type, abstract, sealed :: medio_t
+  end type medio_t
+  type, extends(medio_t) :: tarjeta_t
+  end type tarjeta_t
+  type, extends(medio_t) :: efectivo_t
+  end type efectivo_t
+contains
+  subroutine mostrar(medio)
+    class(medio_t), intent(in) :: medio
+    match (medio)
+      type is (tarjeta_t)
+        print *, 'tarjeta'
+    end match
+  end subroutine mostrar
+end module cobros
+```
+
+- `type is` cubre ese tipo exacto; `class is`, ese y sus hijos; `class default`, el resto.
+- Si el tipo no es `sealed`, puede haber otros que `forge` no ve, y entonces exige `class default`.
+- Un componente se nombra igual que en `select type`: `match (medio => pedido%medio)`.
+- La variable debe estar asignada: si no, el programa termina con `match: tipo no previsto`.
 
 ## Entidades
 
@@ -1113,7 +1291,7 @@ lectura     = destino "=" "request" "%" ( "json" | "form" ) "(" ")"
             | destino "=" "request" "%" ( "int" | "real" | "logical" | "text" ) "(" nombre [ "," por_defecto ] ")"
 base        = destino "=" "db" "%" ( "query" | "one" | "value" | "run" ) "(" fuente { "," parametro } ")"
             | "call" "db" "%" "run" "(" sql { "," parametro } ")"
-tipo_json   = "type" "," "json" [ "," ("public" | "private") ] "::" nombre NL { campo NL } "end" "type" [nombre]
+tipo_json   = "type" "," "json" { "," ("sealed" | "public" | "private") } "::" nombre NL { campo NL } "end" "type" [nombre]
 campo       = tipo { "," ("allocatable" | "optional") } "::" nombre [ "(:)" | "=" valor ] { "," nombre [ ... ] }
 
 entidad     = "entity" tabla NL { sentencia NL } "end" "entity" [tabla]
@@ -1132,6 +1310,14 @@ clausula    = "permission" "(" texto ")" | "authenticated" | "public" | "page" "
 sentido     = "ascending" | "descending"
 gancho      = "validate" | "before_create" | "before_update" | "before_delete"
 
+interfaz    = "type" "," "interface" { "," ( "sealed" | "extends" "(" nombre ")" | "public" | "private" ) } "::" nombre NL
+              { firma NL { declaracion NL } "end" [ "subroutine" | "function" ] NL } "end" "type" [nombre]
+tipo        = "type" { "," ( "sealed" | "implements" "(" nombre { "," nombre } ")" | atributo_fortran ) } "::" nombre
+sellado     = "procedure" "," "sealed" { "," atributo_fortran } "::" enlaces
+match       = "match" "(" [ nombre "=>" ] variable ")" NL
+              { ( "type" "is" | "class" "is" ) "(" nombre ")" NL { sentencia_fortran NL } | "class" "default" NL ... }
+              "end" "match"
+
 consulta    = destino "=" "from" "(" tabla ")" { "%" metodo }
 metodo      = "where" "(" lambda ")"
             | "order_by" "(" lambda [ "," sentido ] ")"
@@ -1142,6 +1328,9 @@ lambda      = nombre "=>" expresion
 
 ## Límites
 
+- `sealed`, `implements` y `match` valen para lo que está bajo la ruta de `forge build`: córrelo desde la raíz del proyecto. Otro
+  proyecto que use el Fortran generado puede extender un tipo sellado, porque allí ya no queda rastro.
+- La variable de un `match` tiene que estar declarada en el mismo archivo; si no, usa `select type`.
 - Una clave JSON que no sea un nombre de Fortran válido (`user-id`, `2x`) no se puede poner en un `type, json`: hay que leerla
   suelta con `json_t`. Para escribirla, `json('user-id'=id)`.
 - El cuerpo de una petición no puede ser una lista al leerlo con `request%json()`: envuélvela en un objeto.
