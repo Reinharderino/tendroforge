@@ -1,5 +1,5 @@
 !> docs/GLOSARIO.md es parte del lenguaje: cada palabra tiene su entrada con un ejemplo, no sobran
-!> entradas, y cada bloque ```f90f se traduce (o falla, si es ```f90f error).
+!> entradas, y cada bloque ```f90f se traduce (o falla, si es ```f90f error). Los de docs/wiki, también.
 program test_glossary
   use forge_contract, only: CONTRACT_WORDS
   use forge_db, only: DB_WORDS
@@ -23,6 +23,8 @@ contains
   subroutine run()
     character(len=*), parameter :: WORDS = ENTITY_WORDS//' '//QUERY_METHODS//' '//JSON_WORDS//' '//FLOW_WORDS//' '//DB_WORDS// &
                                           ' '//CONTRACT_WORDS
+    character(len=*), parameter :: WIKI = 'Home Primeros-pasos Handlers Base-de-datos CRUD-desde-una-tabla Contratos '// &
+                                         'Usuarios-y-permisos'
     character(len=:), allocatable :: text, snapshot, error, word
     type(schema_t) :: schema
     integer :: start, finish
@@ -42,6 +44,14 @@ contains
       start = finish + 2
     end do
     call check_document(text, ' '//WORDS//' ', schema)
+
+    start = 1
+    do while (start <= len(WIKI))
+      finish = start + index(WIKI(start:)//' ', ' ') - 2
+      call read_file('../../docs/wiki/'//WIKI(start:finish)//'.md', text)
+      call check_document(text, ' ', schema)
+      start = finish + 2
+    end do
   end subroutine run
 
   subroutine check_document(text, words, schema)

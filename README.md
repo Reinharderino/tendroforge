@@ -25,6 +25,8 @@ contains
 end program main
 ```
 
+Para hacer tu primera app paso a paso: [Primeros pasos](docs/wiki/Primeros-pasos.md).
+
 ## Probar
 
 Con Docker, en cualquier sistema:
@@ -414,7 +416,6 @@ fpm run forge -- build --check ../..    # falla si alguno quedó desfasado (lo c
 
 El `.f90` generado se commitea, así fpm, el editor y Docker funcionan sin la CLI. Nunca se edita a mano. Lleva marcas de
 línea para que los errores de gfortran señalen el `.f90f`.
-
 
 ### Contratos y tipos sellados
 

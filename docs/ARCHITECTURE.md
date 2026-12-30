@@ -17,6 +17,7 @@
 | `tools/e2e/` | Pruebas de punta a punta en Fortran: arnés de procesos y sockets (shim POSIX mínimo) y un proveedor OIDC falso |
 | `tools/forge/` | CLI `forge`: `schema` lee la base y `build` convierte `.f90f` en `.f90`. Paquete fpm aparte |
 | `docs/GLOSARIO.md` | Definición de cada palabra del lenguaje `.f90f`. Las pruebas de `forge` exigen que esté completo |
+| `docs/wiki/` | Páginas de la wiki de GitHub: aquí se editan, y las mismas pruebas traducen sus ejemplos |
 | `assets/` | Fuentes (Fraunces y Martian Mono, licencia OFL) y `tf.css`, el tema de las páginas del framework |
 | `deploy/` | Kubernetes y ECS |
 
@@ -261,13 +262,13 @@ salen del mismo snapshot. Los clientes generan su código desde el `.proto` con 
 - Un handler lento ocupa a su worker: con N workers, N peticiones lentas a la vez bloquean el resto,
   incluidas las sondas. Las consultas tienen tiempo máximo; el código Fortran del handler, no.
 - Los logs de varios procesos comparten stdout. Una línea de más de 4 KiB podría mezclarse con otra.
-- JSON: se lee a un árbol completo (no en streaming); el tamaño lo acota `MAX_BODY_BYTES`. Para
-  escribir, `json_string` y concatenación.
+- JSON: se lee a un árbol completo (no en streaming); el tamaño lo acota `MAX_BODY_BYTES`.
+  Una lista no puede ser el cuerpo de una petición leída con `request%json()`.
 - Archivos estáticos: solo los del framework (`/_tf/assets`), un nivel de directorio y extensiones de una
   lista; se cargan en memoria al arrancar. Sin compresión ni subida de archivos.
 - La política CORS es una por proceso: el middleware no recibe contexto. Basta mientras cada proceso
   sirva una sola app.
-- `POST /` del ejemplo no tiene protección CSRF; llega con auth y sesiones.
+- El formulario `POST /` del ejemplo es anónimo y no lleva token CSRF: con una sesión abierta, responde 403.
 - Query builder: una tabla por consulta (sin JOIN) y hasta 16 columnas en `select`. Para más, SQL con
   `db_query` y `sql_params_t`.
 - En un `.f90f`, `from` está reservado: `a = from(b)` siempre se traduce como consulta.
@@ -285,8 +286,9 @@ salen del mismo snapshot. Los clientes generan su código desde el `.proto` con 
    clientes de API (OAuth2 client credentials), proveedores OIDC en la base con secretos cifrados, la
    documentación de la API en `/_tf/api`, generada desde el registro de rutas, y el panel `/admin`,
    escrito a mano. Sus patrones repetidos están en [Patrones del panel](#patrones-del-panel).
-5. **En curso.** Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML) y el
-   glosario, según [Generación desde la base](#generación-desde-la-base). Falta: `new app` y protobuf.
+5. **En curso.** Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), el
+   lenguaje de handlers, JSON, base de datos y contratos, y el glosario, según
+   [Generación desde la base](#generación-desde-la-base). Falta: `new app` y protobuf.
    De cada tabla saldrá también un `.proto`, servido como
    Connect unario sobre HTTP/1.1 (binario y proto3-JSON). gRPC queda fuera porque exige HTTP/2, y
    libmicrohttpd no lo tiene. Es trabajo de build, no un middleware: cambiar el contrato en caliente

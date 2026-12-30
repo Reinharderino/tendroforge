@@ -18,7 +18,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | Hecha |
 | 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Hecha |
 | 4. Administración del sistema base (usuarios, roles, permisos, vencimientos, auditoría, clientes de API, OIDC) | Hecha: catálogo, vencimientos, auditoría, clientes de API, proveedores OIDC en la base, documentación de la API (`/_tf/api`) y panel `/admin` |
-| 5. Generador desde la base | En curso. Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML) y glosario. Falta: `new app` y `.proto` |
+| 5. Generador desde la base | En curso. Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), handlers, JSON, base de datos y contratos en `.f90f`, y glosario. Falta: `new app` y `.proto` |
 
 ## Qué funciona hoy
 
@@ -38,8 +38,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 - Consultas con lambdas en archivos `.f90f` (`from(t)%where(p => p%precio > x)%take(20)`), que
   `forge build` convierte en llamadas al builder. La CI comprueba que los generados estén al día.
 - Handlers cortos: `handler`, `try call` y `pedido = request%json()` sobre tipos `type, json`, y objetos al
-  vuelo con `response%json(id=1, nombre=n)`; un error responde solo y termina
-  el handler.
+  vuelo con `response%json(id=1, nombre=n)`; un error responde solo y termina el
+  handler.
 - Lo mismo para la base (`productos = db%query(sql, a, b)`, `db%one`, `db%value`, `db%run`), los formularios (`request%form()`) y los
   parámetros con tipo (`request%int('id')`).
 - Contratos que se comprueban al traducir, como en TypeScript: `type, interface`, `implements(a_t, b_t)`, `sealed` en tipos y
@@ -58,7 +58,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 
 ## Qué se comprobó
 
-- 887 comprobaciones del framework, 538 de `forge` (303 son del glosario), las pruebas del catálogo y del saludo de ejemplo y
+- 887 comprobaciones del framework, 579 de `forge` (344 son del glosario y la wiki), las pruebas del catálogo y del saludo de ejemplo y
   las de punta a punta: todas pasan. Las unitarias y las del ejemplo, bajo valgrind.
 - Sin fugas de memoria ni errores con valgrind en 160 peticiones, siguiendo al maestro y a 2 workers
   con la base activa.
@@ -95,6 +95,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | CLI `forge` | En Fortran, en `tools/forge`; los `.f90` generados se commitean y la CI comprueba que estén al día |
 | Fuente de verdad | La base: migraciones SQL, leídas a un `schema.snapshot` commiteado |
 | Glosario | [docs/GLOSARIO.md](docs/GLOSARIO.md) define el lenguaje; las pruebas exigen que esté completo y que sus ejemplos se traduzcan |
+| Contratos | Como TypeScript: `forge` los comprueba mirando todo el proyecto y no dejan rastro en ejecución. `sealed` cierra a su módulo; un tipo cumple varias interfaces, y la primera es su padre |
+| Wiki | Se edita en `docs/wiki` y se copia a la wiki de GitHub; las pruebas traducen sus ejemplos |
 | Generación | `.f90f` = Fortran con extensiones, transpilado al compilar; lo generado no se edita y se extiende con submódulos |
 | Protobuf | En la etapa 5: `forge build` escribe un `.proto` por tabla desde el snapshot, con números de campo estables guardados en él |
 | Lenguaje | Todo Fortran: framework, `forge` y pruebas. Solo C de frontera en shims mínimos; sin JS ni Python |
@@ -121,5 +123,6 @@ apps también debe evitarlos.
 ## Dónde seguir
 
 - [README.md](README.md): cómo ejecutarlo, configurarlo y desplegarlo.
+- [docs/wiki](docs/wiki/Home.md): guías paso a paso; empieza por [Primeros pasos](docs/wiki/Primeros-pasos.md).
 - [docs/GLOSARIO.md](docs/GLOSARIO.md): cada palabra del lenguaje `.f90f`, con ejemplos.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): estructura del código, razones técnicas y límites.
