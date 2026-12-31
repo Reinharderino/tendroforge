@@ -5,7 +5,7 @@ module tendroforge_health
   use tendroforge_http, only: request_t, response_t
   implicit none
   private
-  public :: register_health, is_health_path, add_readiness_check, readiness_check_i
+  public :: register_health, is_health_path, add_readiness_check, readiness_check_i, service_ready
 
   character(len=*), parameter :: LIVE_PATH = '/health/live'
   character(len=*), parameter :: READY_PATH = '/health/ready'
@@ -24,6 +24,17 @@ module tendroforge_health
   type(check_t), allocatable, save :: checks(:)
 
 contains
+
+  !> ¿Pasan todas las comprobaciones de `/health/ready`? Lo usa la portada para mostrar el estado.
+  logical function service_ready()
+    integer :: i
+
+    service_ready = .true.
+    if (.not. allocated(checks)) return
+    do i = 1, size(checks)
+      if (.not. checks(i)%run()) service_ready = .false.
+    end do
+  end function service_ready
 
   subroutine register_health(app)
     type(app_t), intent(inout) :: app
@@ -56,14 +67,10 @@ contains
   subroutine show_ready(request, response)
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response
-    integer :: i
 
-    if (allocated(checks)) then
-      do i = 1, size(checks)
-        if (checks(i)%run()) cycle
-        call response%problem(503, 'Una dependencia no está disponible')
-        return
-      end do
+    if (.not. service_ready()) then
+      call response%problem(503, 'Una dependencia no está disponible')
+      return
     end if
     if (request%method /= '') call response%json('{"status":"ok"}')
   end subroutine show_ready

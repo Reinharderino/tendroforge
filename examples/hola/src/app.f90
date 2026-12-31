@@ -8,6 +8,7 @@ module app_modules
   use accounts_pages, only: register_account_pages
   use categorias_entity, only: register_categorias
   use greetings_http, only: register_greetings
+  use landing_http, only: register_landing
   use productos_entity, only: register_productos
   implicit none
   private
@@ -21,6 +22,7 @@ contains
     call register_account_pages(host%app)
     call register_categorias(host%app)
     call register_greetings(host%app)
+    call register_landing(host%app)
     call register_productos(host%app)
   end subroutine wire_modules
 end module app_modules

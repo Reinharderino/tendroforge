@@ -104,7 +104,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Lenguaje | Todo Fortran: framework, `forge` y pruebas. Solo C de frontera en shims mínimos; sin JS ni Python |
 | Documentación de la API | Generada por el framework (`/_tf/api`), sin OpenAPI ni herramientas externas |
 | Licencia | MIT; las fuentes de `assets/`, OFL |
-| Landing | Fuera del repo: vive en srv1; el README la enlaza |
+| Landing | La sirve el binario del ejemplo (`examples/hola/src/landing`), sin JavaScript: la red de hifas es un SVG que Fortran escribe al arrancar y crece con CSS, el estado se calcula en cada petición y la demo es un formulario. nginx solo hace de proxy |
 
 El frontend generado es HTML del servidor sin JavaScript, como `/admin`. La propuesta inicial de
 sumar htmx sigue sin validar: hoy no se usa.
