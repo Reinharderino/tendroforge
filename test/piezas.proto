@@ -1,0 +1,11 @@
+// GENERADO por forge build desde piezas.f90f y schema.snapshot. No editar: cambia el .f90f o agrega una
+// migración y corre forge schema. Los números de campo no se reutilizan.
+syntax = "proto3";
+
+package tendroforge.v1;
+
+// Una fila de piezas.
+message PiezasRow {
+           int32 id = 1;
+           string gadget_id = 2;  // uuid
+}

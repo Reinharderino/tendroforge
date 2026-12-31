@@ -205,7 +205,7 @@ intérprete en runtime, por la misma razón que con las lambdas.
 ```
 migraciones SQL ──forge schema──> schema.snapshot   (commiteado)
 snapshot + .f90f ──forge build──> .f90              (commiteado; la CI comprueba que esté al día)
-                                  .proto            (pendiente)
+                                  .proto            (commiteado, junto al .f90f)
 ```
 
 Piezas de `tools/forge`, de adentro hacia afuera: `forge_text` (sentencias, listas, corte de líneas),
@@ -262,9 +262,10 @@ extensiones del `.f90f`. Se repite esto, en cada una de sus cinco secciones:
 
 ### Protobuf desde la base
 
-Pendiente. Diseño: `forge build` escribe un `.proto` por entidad a partir del snapshot; no hace falta un plugin de
-`protoc`, porque el `.proto` es solo texto. Los tipos Fortran, su codificación binaria y proto3-JSON
-salen del mismo snapshot. Los clientes generan su código desde el `.proto` con sus herramientas.
+Hecho: `forge build` escribe un `.proto` por `entity`, junto al `.f90f`, a partir del snapshot; no hace falta `protoc`, porque
+el `.proto` es solo texto (`forge_proto`). Es un mensaje `<Tabla>Row` con las columnas que la API expone. Los clientes generan
+su código desde él con sus herramientas. Todavía no hay codificación binaria ni Connect en el servidor: el `.proto` es el
+contrato para clientes tipados, y el servidor sigue hablando JSON.
 
 - **Números de campo estables.** El snapshot guarda el número asignado a cada columna, por nombre. Una
   columna nueva toma el siguiente número; una borrada queda como `reserved` y su número no se reutiliza.

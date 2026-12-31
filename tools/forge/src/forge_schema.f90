@@ -7,10 +7,10 @@
 !>       column nombre varchar(80) not_null
 !>       column categoria_id bigint references(categorias.id)
 module forge_schema
-  use forge_text, only: is_identifier, next_line, number_text
+  use forge_text, only: NL, is_identifier, next_line, number_text
   implicit none
   private
-  public :: schema_t, table_info_t, column_info_t, parse_schema, SNAPSHOT_NAME, SNAPSHOT_VERSION
+  public :: schema_t, table_info_t, column_info_t, parse_schema, number_snapshot, SNAPSHOT_NAME, SNAPSHOT_VERSION
 
   character(len=*), parameter :: SNAPSHOT_NAME = 'schema.snapshot'
   character(len=*), parameter :: SNAPSHOT_VERSION = 'version 1'
@@ -22,12 +22,14 @@ module forge_schema
     character(len=:), allocatable :: kind
     character(len=:), allocatable :: reference  !< "tabla.columna" si es clave foránea; vacío si no
     integer :: max_length = 0  !< de varchar(n) y char(n); 0 es sin límite
+    integer :: field = 0       !< número de campo del .proto, estable entre migraciones; 0 si el snapshot no los trae
     logical :: not_null = .false., has_default = .false., generated = .false., primary_key = .false.
   end type column_info_t
 
   type :: table_info_t
     character(len=:), allocatable :: name
     type(column_info_t), allocatable :: columns(:)
+    character(len=:), allocatable :: reserved  !< "número nombre", uno por línea: columnas borradas, que no se reutilizan
   contains
     procedure :: find => find_column
     procedure :: names => column_names
@@ -78,6 +80,7 @@ contains
         table = table + 1
         column = 0
         schema%tables(table)%name = next_token(line, cursor)
+        schema%tables(table)%reserved = ''
         allocate (schema%tables(table)%columns(count_columns(text, position)))
       case ('column')
         if (table == 0) then
@@ -90,6 +93,12 @@ contains
           error = at_line(word)
           return
         end if
+      case ('reserved')
+        if (table == 0) then
+          error = at_line('reserved fuera de una tabla')
+          return
+        end if
+        schema%tables(table)%reserved = schema%tables(table)%reserved//trim(adjustl(line(cursor:)))//NL
       case default
         error = at_line('no se entiende "'//word//'"')
         return
@@ -107,12 +116,127 @@ contains
 
   end subroutine parse_schema
 
+  !> `fresh`, lo que escribió `forge schema`, con el número de campo de cada columna: el que tenía en `previous`
+  !> (el snapshot anterior, o vacío), o el siguiente libre. Una columna que ya no está queda como `reserved` y su número
+  !> no se reutiliza, como pide un .proto compatible hacia atrás. Un snapshot anterior sin números cuenta cada columna
+  !> por su posición. Aplicarla dos veces da lo mismo.
+  function number_snapshot(fresh, previous) result(numbered)
+    character(len=*), intent(in) :: fresh, previous
+    character(len=:), allocatable :: numbered
+    type(schema_t) :: old
+    character(len=:), allocatable :: line, word, name, names, error
+    integer :: position, cursor, old_table, column, taken, number, i
+    logical :: open_table
+
+    call parse_schema(previous, old, error)
+    if (len(error) > 0) then
+      deallocate (old%tables)
+      allocate (old%tables(0))
+    end if
+    do i = 1, size(old%tables)
+      do column = 1, size(old%tables(i)%columns)
+        if (old%tables(i)%columns(column)%field == 0) old%tables(i)%columns(column)%field = column
+      end do
+    end do
+
+    numbered = ''
+    old_table = 0
+    names = ' '
+    taken = 0
+    open_table = .false.
+    position = 1
+    do while (position <= len(fresh))
+      call next_line(fresh, position, line)
+      cursor = 1
+      word = next_token(line, cursor)
+      select case (word)
+      case ('table')
+        call close_table()
+        name = next_token(line, cursor)
+        old_table = old%find(name)
+        names = ' '
+        taken = highest(old, old_table)
+        open_table = .true.
+        numbered = numbered//line//NL
+      case ('column')
+        name = next_token(line, cursor)
+        names = names//name//' '
+        number = 0
+        if (old_table > 0) then
+          column = old%tables(old_table)%find(name)
+          if (column > 0) number = old%tables(old_table)%columns(column)%field
+        end if
+        if (number == 0) then
+          taken = taken + 1
+          number = taken
+        end if
+        numbered = numbered//line//' field '//number_text(number)//NL
+      case ('')
+        call close_table()
+        numbered = numbered//line//NL
+      case default
+        numbered = numbered//line//NL
+      end select
+    end do
+    call close_table()
+
+  contains
+
+    !> Lo que la tabla tenía y ya no tiene, más lo que ya estaba reservado.
+    subroutine close_table()
+      character(len=:), allocatable :: kept, rest
+      integer :: at
+
+      if (.not. open_table) return
+      open_table = .false.
+      if (old_table == 0) return
+      kept = old%tables(old_table)%reserved
+      at = 1
+      do while (at <= len(kept))
+        rest = kept(at:at + index(kept(at:), NL) - 2)
+        numbered = numbered//'  reserved '//rest//NL
+        at = at + len(rest) + 1
+      end do
+      do column = 1, size(old%tables(old_table)%columns)
+        associate (gone => old%tables(old_table)%columns(column))
+          if (index(names, ' '//gone%name//' ') == 0) then
+            numbered = numbered//'  reserved '//number_text(gone%field)//' '//gone%name//NL
+          end if
+        end associate
+      end do
+    end subroutine close_table
+
+  end function number_snapshot
+
+  !> El mayor número usado en una tabla, vivo o reservado.
+  integer function highest(schema, table)
+    type(schema_t), intent(in) :: schema
+    integer, intent(in) :: table
+    character(len=:), allocatable :: kept, rest
+    integer :: i, at, number, status
+
+    highest = 0
+    if (table == 0) return
+    do i = 1, size(schema%tables(table)%columns)
+      highest = max(highest, schema%tables(table)%columns(i)%field)
+    end do
+    kept = schema%tables(table)%reserved
+    at = 1
+    do while (at <= len(kept))
+      rest = kept(at:at + index(kept(at:), NL) - 2)
+      read (rest, *, iostat=status) number
+      if (status == 0) highest = max(highest, number)
+      at = at + len(rest) + 1
+    end do
+  end function highest
+
   subroutine parse_column(line, cursor, column, message)
     character(len=*), intent(in) :: line
     integer, intent(inout) :: cursor
     type(column_info_t), intent(inout) :: column
     character(len=:), allocatable, intent(out) :: message
     character(len=:), allocatable :: word
+    integer :: status
 
     message = ''
     column%name = next_token(line, cursor)
@@ -131,6 +255,13 @@ contains
       case ('default'); column%has_default = .true.
       case ('generated'); column%generated = .true.
       case ('primary_key'); column%primary_key = .true.
+      case ('field')
+        word = next_token(line, cursor)
+        read (word, *, iostat=status) column%field
+        if (status /= 0 .or. column%field < 1) then
+          message = 'field necesita un número positivo'
+          return
+        end if
       case default
         if (index(word, 'references(') /= 1) then
           message = 'no se entiende "'//word//'"'

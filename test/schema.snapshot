@@ -2,27 +2,27 @@
 version 1
 
 table gadgets
-  column id uuid not_null default primary_key
-  column name text not_null
-  column init integer
-  column column varchar(3)
-  column peso double
-  column alto real
-  column nivel smallint
-  column fecha date
-  column hecho_en timestamp
-  column activo boolean
-  column grande bigint
-  column precio numeric(8,2)
-  column revision integer not_null default
-  column duplicado integer generated
-  column datos jsonb
-  column a text
-  column b text
-  column c text
-  column d text
-  column e text
+  column id uuid not_null default primary_key field 1
+  column name text not_null field 2
+  column init integer field 3
+  column column varchar(3) field 4
+  column peso double field 5
+  column alto real field 6
+  column nivel smallint field 7
+  column fecha date field 8
+  column hecho_en timestamp field 9
+  column activo boolean field 10
+  column grande bigint field 11
+  column precio numeric(8,2) field 12
+  column revision integer not_null default field 13
+  column duplicado integer generated field 14
+  column datos jsonb field 15
+  column a text field 16
+  column b text field 17
+  column c text field 18
+  column d text field 19
+  column e text field 20
 
 table piezas
-  column id integer not_null generated primary_key
-  column gadget_id uuid not_null references(gadgets.id)
+  column id integer not_null generated primary_key field 1
+  column gadget_id uuid not_null references(gadgets.id) field 2
