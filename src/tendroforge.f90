@@ -21,7 +21,7 @@ module tendroforge
                                 read_object, read_page, respond_error, set_value
   use tendroforge_error, only: error_t, fail
   use tendroforge_fields, only: fields_t
-  use tendroforge_health, only: add_readiness_check, register_health
+  use tendroforge_health, only: add_readiness_check, register_health, service_ready
   use tendroforge_host, only: host_t, service_t, PHASE_EDGE, PHASE_DATA, PHASE_IDENTITY, PHASE_ROUTES, PHASE_DOCS, PHASE_FINAL
   use tendroforge_http, only: request_t, response_t
   use tendroforge_json, only: json_member, json_new, json_object_t, json_parse, json_t, json_value_t, json_writer_t, to_json
