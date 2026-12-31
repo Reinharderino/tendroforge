@@ -1245,7 +1245,7 @@ De `entity productos` en `productos.f90f` sale `productos.f90`, con el módulo `
 
 | Nombre | Qué es |
 |---|---|
-| `register_productos(app)` | Registra las rutas. Se llama en `main` |
+| `register_productos(app)` | Registra las rutas. `wire_modules` (ver [`modules`](#modules)) lo llama por ti |
 | `productos` | La tabla, para consultas propias |
 | `init_productos()` | Prepara `productos`. Ya lo hace `register_productos`; hace falta solo si se consulta sin registrar las rutas |
 | `productos_t` | Tipo de la tabla, con sus columnas |
@@ -1289,6 +1289,7 @@ Se corren desde `tools/forge`, con `fpm run forge -- <comando>`.
 | `schema [app...]` | Aplica `app/migrations` en un esquema temporal de `DATABASE_URL`, escribe `app/schema.snapshot` y borra el esquema |
 | `build [rutas...]` | Traduce cada `.f90f` al `.f90` de al lado, con el `schema.snapshot` más cercano hacia arriba |
 | `transpile` | Nombre anterior de `build` |
+| `new app <nombre> [--path ruta]` | Crea `./nombre`: `fpm.toml`, `app/main.f90` con el host, `src/app.f90f` con `modules`, una primera ruta, `migrations/`, una prueba y un README. Con `--path` la dependencia de TendroForge es local; sin él, la de GitHub. No toca un directorio que ya exista |
 | `--check` | Con `schema` o `build`: no escribe y falla si algo está desfasado. Lo usa la CI |
 
 Al cambiar una tabla: agrega la migración, corre `schema`, corre `build` y compila. Usa una base de desarrollo: una

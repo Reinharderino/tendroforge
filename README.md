@@ -24,6 +24,9 @@ end program main
 
 Para hacer tu primera app paso a paso: [Primeros pasos](docs/wiki/Primeros-pasos.md).
 
+Para una app nueva desde cero: compila `forge` una vez (`cd tools/forge && fpm install`) y, en el directorio donde quieras la app, `forge new app tienda --path <ruta a tendroforge>` (sin `--path` usa la dependencia de GitHub). Crea `tienda/` con el host, una ruta y su prueba; sigue con `cd tienda && forge build . && fpm test`. Los comandos están en el [glosario](docs/GLOSARIO.md#comandos).
+
+
 ## Arranque
 
 `host_t` es la raíz de composición de la app, como `WebApplication.CreateBuilder()` en .NET:
