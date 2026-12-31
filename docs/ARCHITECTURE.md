@@ -144,6 +144,17 @@ sentencias `x = from(...)...` y los bloques `entity`; el resto del archivo pasa 
 a ser `tabla%columna`, y usar el parámetro para otra cosa es un error. El `.f90` generado se commitea y
 la CI comprueba que esté al día.
 
+## Fuzz
+
+Todo lo que recibe entrada ajena se ataca con entradas generadas y mutadas: el parser JSON, `percent_decode`/`percent_encode`, `parse_form`, `request%cookie`, `base64url` y el transpilador de `forge` (con los ejemplos válidos del glosario como corpus). Cada objetivo tiene dos clases de comprobación: un round-trip canónico, donde la entrada es válida por construcción y el resultado se conoce, y la misma entrada mutada (borrar, insertar, reemplazar, truncar, duplicar, intercambiar), que puede aceptarse o rechazarse pero nunca romper el proceso.
+
+- **En cada `check.sh`:** `test/test_fuzz.f90` y `tools/forge/test/test_fuzz.f90`, de semilla fija (PRNG xorshift64, determinista en cualquier máquina), bajo valgrind.
+- **Corrida larga:** `scripts/fuzz.sh [vueltas] [semillas]`, con ASAN y UBSAN; el workflow `Fuzz` la corre cada noche y a pedido. Una falla imprime `FUZZ_SEED` y la vuelta: `FUZZ_SEED=n FUZZ_ITERATIONS=v scripts/fuzz.sh` la repite.
+
+**NaN e infinito.** La entrada los rechaza (`[NaN]`, `[Infinity]` y `1e999` como `get_real`), y la salida, que no tiene cómo escribirlos, escribe `null`: el JSON que produce el framework es siempre válido. `percent_decode` rechaza a propósito el UTF-8 inválido y el NUL, y el fuzz lo comprueba como un si y solo si.
+
+**Hallazgo del primer fuzz:** `forge modules` pasaba procedimientos internos como argumento; gfortran los lleva en un trampolín de pila, que ASAN y los toolchains con pila no ejecutable tratan como un salto a memoria inválida. Se reescribió sin callbacks. Ojo al escribir código nuevo: evita pasar procedimientos internos como argumentos.
+
 ## Una petición
 
 1. libmicrohttpd recibe en un worker; el shim acumula el cuerpo hasta `MAX_BODY_BYTES`.

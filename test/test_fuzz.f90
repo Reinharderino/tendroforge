@@ -1,0 +1,413 @@
+!> Fuzz de lo que recibe entrada ajena: JSON, percent-encoding, formularios, cookies y base64url.
+!>
+!> Dos clases de comprobación por objetivo: (1) un round-trip canónico, donde la entrada es válida por construcción y
+!> el resultado se conoce, y (2) la misma entrada mutada, que puede aceptarse o rechazarse pero nunca romper el
+!> proceso ni quedarse sin terminar. Con `-fcheck=all` y valgrind (o `scripts/fuzz.sh`, con ASAN/UBSAN) cualquier
+!> lectura fuera de rango es un fallo.
+!>
+!> Corta y fija por defecto; FUZZ_ITERATIONS y FUZZ_SEED la cambian (ver fuzz_support).
+program test_fuzz
+  use, intrinsic :: iso_fortran_env, only: int64, real64
+  use, intrinsic :: ieee_arithmetic, only: ieee_quiet_nan, ieee_positive_inf, ieee_value
+  use fuzz_support, only: SYNTAX, escape, iterations_from_env, mutate, rng_t, seed_from_env
+  use tendroforge_crypto, only: base64url_decode, base64url_encode
+  use tendroforge_error, only: error_t
+  use tendroforge_http, only: new_request, request_t
+  use tendroforge_json, only: MAX_DEPTH, json_member, json_new, json_parse, json_t, json_value_t, to_json
+  use tendroforge_pairs, only: pair_list_t
+  use tendroforge_text, only: is_valid_utf8
+  use tendroforge_url, only: parse_form, percent_decode, percent_encode
+  implicit none
+
+  integer, parameter :: MAX_REPORTED = 8
+  integer :: passed = 0, failed = 0, reported = 0
+  integer(int64) :: seed
+  integer :: iterations
+
+  seed = seed_from_env()
+  iterations = iterations_from_env(150)
+  write (*, '(a,i0,a,i0,a)') 'fuzz: semilla ', seed, ', ', iterations, ' vueltas por objetivo'
+  call fuzz_json()
+  call fuzz_percent()
+  call fuzz_form()
+  call fuzz_cookie()
+  call fuzz_base64()
+  call check_contract()
+  write (*, '(i0,a,i0,a)') passed, ' correctas, ', failed, ' fallidas'
+  if (failed > 0) error stop 1
+
+contains
+
+  ! ---- JSON ----
+
+  subroutine fuzz_json()
+    type(rng_t) :: rng
+    type(json_t) :: doc, other
+    type(error_t), allocatable :: error, other_error
+    character(len=:), allocatable :: text, expected, mutated, got
+    integer(int64) :: number, parsed
+    integer :: i
+
+    call rng%seed(seed + 1)
+    do i = 1, iterations
+      call generate_document(rng, text, expected, number)
+      call json_parse(text, doc, error)
+      call record('json válido se lee', .not. allocated(error), 'json', i, text)
+      if (.not. allocated(error)) then
+        call doc%get_text('/s', got, error)
+        call record('el texto sale como se escribió', .not. allocated(error), 'json', i, text)
+        if (.not. allocated(error)) call record('el texto decodificado coincide', got == expected, 'json', i, text)
+        call doc%get_int64('/n', parsed, error)
+        call record('el entero coincide', .not. allocated(error) .and. parsed == number, 'json', i, text)
+      end if
+
+      mutated = mutate(rng, text, SYNTAX)
+      call json_parse(mutated, other, other_error)
+      if (allocated(other_error)) then
+        call record('un rechazo trae un código json.*', index(other_error%code, 'json.') == 1, 'json', i, mutated)
+      else
+        call record('lo aceptado tiene tipo', len(other%type_of('')) > 0, 'json', i, mutated)
+      end if
+    end do
+  end subroutine fuzz_json
+
+  !> {"s": <texto con escapes>, "n": <entero>, "a": <valor cualquiera>}, y lo que `s` y `n` deben valer.
+  subroutine generate_document(rng, text, expected, number)
+    type(rng_t), intent(inout) :: rng
+    character(len=:), allocatable, intent(out) :: text, expected
+    integer(int64), intent(out) :: number
+    character(len=:), allocatable :: literal, free
+    character(len=24) :: digits
+
+    call generate_string(rng, literal, expected)
+    number = int(rng%below(2000000000), int64) - 1000000000_int64
+    write (digits, '(i0)') number
+    call generate_value(rng, 0, free)
+    text = ' {"s": '//literal//', "n": '//trim(digits)//', "a": '//free//' } '
+  end subroutine generate_document
+
+  !> Un texto JSON con escapes de todas las clases, y los bytes que debe dar al leerlo.
+  subroutine generate_string(rng, literal, expected)
+    type(rng_t), intent(inout) :: rng
+    character(len=:), allocatable, intent(out) :: literal, expected
+    integer :: pieces, i
+
+    literal = '"'
+    expected = ''
+    do pieces = 1, rng%below(9)
+      select case (rng%below(11))
+      case (0)
+        literal = literal//'\"'
+        expected = expected//'"'
+      case (1)
+        literal = literal//'\\'
+        expected = expected//'\'
+      case (2)
+        literal = literal//'\/'
+        expected = expected//'/'
+      case (3)
+        literal = literal//'\n'
+        expected = expected//achar(10)
+      case (4)
+        literal = literal//'\t'
+        expected = expected//achar(9)
+      case (5)
+        literal = literal//'é'
+        expected = expected//char(195)//char(169)
+      case (6)
+        literal = literal//'€'
+        expected = expected//char(226)//char(130)//char(172)
+      case (7)
+        literal = literal//'😀'
+        expected = expected//char(240)//char(159)//char(152)//char(128)
+      case (8)
+        literal = literal//char(195)//char(169)   ! UTF-8 sin escapar
+        expected = expected//char(195)//char(169)
+      case default
+        do i = 1, 1 + rng%below(6)
+          literal = literal//achar(97 + rng%below(26))
+          expected = expected//literal(len(literal):len(literal))
+        end do
+      end select
+    end do
+    literal = literal//'"'
+  end subroutine generate_string
+
+  recursive subroutine generate_value(rng, depth, text)
+    type(rng_t), intent(inout) :: rng
+    integer, intent(in) :: depth
+    character(len=:), allocatable, intent(out) :: text
+    character(len=:), allocatable :: item, ignored
+    character(len=12) :: key
+    integer :: kind, i
+
+    kind = rng%below(7)
+    if (depth >= 4 .and. kind >= 5) kind = rng%below(5)
+    select case (kind)
+    case (0)
+      text = 'null'
+    case (1)
+      text = 'true'
+      if (rng%below(2) == 0) text = 'false'
+    case (2)
+      call generate_number(rng, text)
+    case (3, 4)
+      call generate_string(rng, text, ignored)
+    case (5)
+      text = '['
+      do i = 1, rng%below(5)
+        call generate_value(rng, depth + 1, item)
+        if (i > 1) text = text//' , '
+        text = text//item
+      end do
+      text = text//']'
+    case default
+      text = '{'
+      do i = 1, rng%below(5)
+        write (key, '(a,i0)') 'k', i
+        call generate_value(rng, depth + 1, item)
+        if (i > 1) text = text//','
+        text = text//'"'//trim(key)//'":'//item
+      end do
+      text = text//'}'
+    end select
+  end subroutine generate_value
+
+  !> -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?
+  subroutine generate_number(rng, text)
+    type(rng_t), intent(inout) :: rng
+    character(len=:), allocatable, intent(out) :: text
+    integer :: i
+
+    text = ''
+    if (rng%below(3) == 0) text = '-'
+    if (rng%below(4) == 0) then
+      text = text//'0'
+    else
+      text = text//achar(49 + rng%below(9))
+      do i = 1, rng%below(6)
+        text = text//achar(48 + rng%below(10))
+      end do
+    end if
+    if (rng%below(3) == 0) then
+      text = text//'.'
+      do i = 0, rng%below(4)
+        text = text//achar(48 + rng%below(10))
+      end do
+    end if
+    if (rng%below(4) == 0) then
+      text = text//merge('e', 'E', rng%below(2) == 0)
+      if (rng%below(2) == 0) text = text//merge('+', '-', rng%below(2) == 0)
+      do i = 0, rng%below(2)
+        text = text//achar(48 + rng%below(10))
+      end do
+    end if
+  end subroutine generate_number
+
+  ! ---- percent-encoding ----
+
+  subroutine fuzz_percent()
+    type(rng_t) :: rng
+    character(len=:), allocatable :: raw, encoded, decoded, noise
+    logical :: ok
+    integer :: i
+
+    call rng%seed(seed + 2)
+    do i = 1, iterations
+      raw = random_text(rng, 40)
+      encoded = percent_encode(raw)
+      call percent_decode(encoded, decoded, ok)
+      call record('decode(encode(x)) vuelve a x', ok, 'percent', i, raw)
+      if (ok) call record('los bytes coinciden', decoded == raw, 'percent', i, raw)
+
+      ! Con bytes cualesquiera: se acepta si y solo si es UTF-8 válido y sin NUL.
+      raw = random_bytes(rng, 40)
+      call percent_decode(percent_encode(raw), decoded, ok)
+      call record('solo se acepta UTF-8 válido sin NUL', ok .eqv. (is_valid_utf8(raw) .and. index(raw, char(0)) == 0), &
+                  'percent', i, raw)
+      raw = random_text(rng, 40)
+      call record('lo codificado es ASCII imprimible', verify(encoded, &
+                  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~%') == 0, 'percent', i, raw)
+
+      noise = mutate(rng, encoded//'%41+%zz%', SYNTAX)
+      call percent_decode(noise, decoded, ok)
+      call percent_decode(noise, decoded, ok, plus_as_space=.true.)
+      call record('basura no rompe percent_decode', .true., 'percent', i, noise)
+    end do
+  end subroutine fuzz_percent
+
+  ! ---- formularios ----
+
+  subroutine fuzz_form()
+    type(rng_t) :: rng
+    type(pair_list_t) :: pairs, other
+    character(len=:), allocatable :: body, value, mutated
+    character(len=40) :: values(5)
+    character(len=16) :: key
+    logical :: ok
+    integer :: i, j, count, lengths(5)
+
+    call rng%seed(seed + 3)
+    do i = 1, iterations
+      count = 1 + rng%below(5)
+      body = ''
+      do j = 1, count
+        value = random_text(rng, 12)
+        values(j) = value
+        lengths(j) = len(value)
+        write (key, '(a,i0)') 'campo', j
+        if (j > 1) body = body//'&'
+        body = body//trim(key)//'='//percent_encode(value)
+      end do
+      call parse_form(body, pairs, ok)
+      call record('un formulario válido se lee', ok, 'form', i, body)
+      if (ok) then
+        do j = 1, count
+          write (key, '(a,i0)') 'campo', j
+          call record('cada campo conserva su valor', pairs%get(trim(key)) == values(j)(:lengths(j)), 'form', i, body)
+        end do
+      end if
+
+      mutated = mutate(rng, body, SYNTAX)
+      call parse_form(mutated, other, ok)
+      call record('un formulario roto no rompe parse_form', .true., 'form', i, mutated)
+    end do
+  end subroutine fuzz_form
+
+  ! ---- cookies ----
+
+  subroutine fuzz_cookie()
+    type(rng_t) :: rng
+    type(request_t) :: request
+    character(len=:), allocatable :: header, mutated, expected
+    integer :: i, j
+
+    call rng%seed(seed + 4)
+    do i = 1, iterations
+      expected = ''
+      do j = 1, 1 + rng%below(10)
+        expected = expected//achar(97 + rng%below(26))
+      end do
+      header = 'x=1; a='//expected//'; b=2'
+      request = new_request('GET', '/')
+      call request%add_header('Cookie', header)
+      call record('la cookie se lee', request%cookie('a') == expected, 'cookie', i, header)
+
+      mutated = mutate(rng, header, SYNTAX//'= ;')
+      request = new_request('GET', '/')
+      call request%add_header('Cookie', mutated)
+      expected = request%cookie('a')
+      expected = request%cookie('')
+      call record('una cabecera rota no rompe request%cookie', .true., 'cookie', i, mutated)
+    end do
+  end subroutine fuzz_cookie
+
+  ! ---- base64url ----
+
+  subroutine fuzz_base64()
+    type(rng_t) :: rng
+    type(error_t), allocatable :: error
+    character(len=:), allocatable :: raw, encoded, decoded, noise
+    integer :: i
+
+    call rng%seed(seed + 5)
+    do i = 1, iterations
+      raw = random_bytes(rng, 48)
+      encoded = base64url_encode(raw)
+      call base64url_decode(encoded, decoded, error)
+      call record('decode(encode(x)) vuelve a x', .not. allocated(error), 'base64', i, raw)
+      if (.not. allocated(error)) call record('los bytes coinciden', decoded == raw, 'base64', i, raw)
+
+      noise = mutate(rng, encoded, 'AZaz09-_=+/ ')
+      call base64url_decode(noise, decoded, error)
+      call record('basura no rompe base64url_decode', .true., 'base64', i, noise)
+    end do
+  end subroutine fuzz_base64
+
+  ! ---- contrato de NaN e infinito ----
+
+  !> La entrada rechaza NaN e infinito; la salida, que no tiene cómo escribirlos, escribe null: un JSON válido siempre.
+  subroutine check_contract()
+    type(json_t) :: doc
+    type(json_value_t) :: written
+    type(error_t), allocatable :: error
+    character(len=*), parameter :: REJECTED(*) = [character(len=12) :: '[NaN]', '[Infinity]', '[-Infinity]', '[nan]', &
+                                                  '[+1]', '[.5]', '[1.]', '[01]', '[0x10]']
+    real(real64) :: nan, infinity
+    integer :: i
+
+    do i = 1, size(REJECTED)
+      call json_parse(trim(REJECTED(i)), doc, error)
+      call record('la entrada rechaza '//trim(REJECTED(i)), allocated(error), 'contrato', i, trim(REJECTED(i)))
+    end do
+    nan = ieee_value(nan, ieee_quiet_nan)
+    infinity = ieee_value(infinity, ieee_positive_inf)
+    written = json_new(json_member('a', nan)//json_member('b', infinity)//json_member('c', -infinity)// &
+                       json_member('d', 1.5_real64))
+    call record('la salida escribe null para NaN e infinito', to_json(written) == '{"a":null,"b":null,"c":null,"d":1.5}', &
+                'contrato', 0, to_json(written))
+    call json_parse(repeat('[', MAX_DEPTH + 1)//repeat(']', MAX_DEPTH + 1), doc, error)
+    call record('más de MAX_DEPTH niveles se rechaza', allocated(error), 'contrato', 0, 'profundidad')
+    call json_parse(repeat('[', MAX_DEPTH)//repeat(']', MAX_DEPTH), doc, error)
+    call record('MAX_DEPTH niveles se acepta', .not. allocated(error), 'contrato', 0, 'profundidad')
+  end subroutine check_contract
+
+  subroutine record(name, ok, target, iteration, input)
+    character(len=*), intent(in) :: name, target, input
+    logical, intent(in) :: ok
+    integer, intent(in) :: iteration
+
+    if (ok) then
+      passed = passed + 1
+      return
+    end if
+    failed = failed + 1
+    if (reported >= MAX_REPORTED) return
+    reported = reported + 1
+    write (*, '(a)') 'FALLA  '//target//': '//name//' (FUZZ_SEED='//itoa(seed)//', vuelta '//itoa(int(iteration, int64))// &
+                     ') entrada: '//escape(input)
+  end subroutine record
+
+  !> UTF-8 válido y sin NUL: ASCII, y secuencias de 2, 3 y 4 bytes.
+  function random_text(rng, longest) result(text)
+    type(rng_t), intent(inout) :: rng
+    integer, intent(in) :: longest
+    character(len=:), allocatable :: text
+    integer :: k
+
+    text = ''
+    do k = 1, rng%below(longest)
+      select case (rng%below(8))
+      case (0)
+        text = text//char(195)//char(169)
+      case (1)
+        text = text//char(226)//char(130)//char(172)
+      case (2)
+        text = text//char(240)//char(159)//char(152)//char(128)
+      case default
+        text = text//achar(1 + rng%below(127))
+      end select
+    end do
+  end function random_text
+
+  function random_bytes(rng, longest) result(bytes)
+    type(rng_t), intent(inout) :: rng
+    integer, intent(in) :: longest
+    character(len=:), allocatable :: bytes
+    integer :: k
+
+    bytes = ''
+    do k = 1, rng%below(longest)
+      bytes = bytes//rng%byte()
+    end do
+  end function random_bytes
+
+  function itoa(number) result(text)
+    integer(int64), intent(in) :: number
+    character(len=:), allocatable :: text
+    character(len=24) :: buffer
+    write (buffer, '(i0)') number
+    text = trim(buffer)
+  end function itoa
+
+end program test_fuzz
