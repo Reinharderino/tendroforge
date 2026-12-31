@@ -217,6 +217,7 @@ contains
     text = '# {{n}}'//NL//NL// &
            'Monolito modular con [TendroForge](https://github.com/Reinharderino/tendroforge).'//NL//NL// &
            '```sh'//NL// &
+           'forge dev .     # traduce, compila y reinicia la app al guardar'//NL// &
            'forge build .   # cada .f90f -> su .f90'//NL// &
            'fpm test        # la prueba de ejemplo'//NL// &
            'fpm run          # http://localhost:8080/api/hola'//NL// &

@@ -26,6 +26,8 @@ Para hacer tu primera app paso a paso: [Primeros pasos](docs/wiki/Primeros-pasos
 
 Para una app nueva desde cero: compila `forge` una vez (`cd tools/forge && fpm install`) y, en el directorio donde quieras la app, `forge new app tienda --path <ruta a tendroforge>` (sin `--path` usa la dependencia de GitHub). Crea `tienda/` con el host, una ruta y su prueba; sigue con `cd tienda && forge build . && fpm test`. Los comandos están en el [glosario](docs/GLOSARIO.md#comandos).
 
+Mientras trabajas, `forge dev` (desde el directorio de la app, o `forge dev <ruta>`) traduce, compila y reinicia la app cada vez que guardas un archivo; si el cambio no compila, sigue sirviendo la versión anterior y muestra el error. Vigila `.f90f`, `.f90`, `.sql`, `.toml` y `schema.snapshot`; una tabla nueva sigue necesitando `forge schema`.
+
 
 ## Arranque
 

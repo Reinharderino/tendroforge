@@ -18,7 +18,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | Hecha |
 | 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Hecha |
 | 4. Administración del sistema base (usuarios, roles, permisos, vencimientos, auditoría, clientes de API, OIDC) | Hecha: catálogo, vencimientos, auditoría, clientes de API, proveedores OIDC en la base, documentación de la API (`/_tf/api`) y panel `/admin` |
-| 5. Generador desde la base | En curso. Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), handlers, JSON, base de datos y contratos en `.f90f`, y glosario. Hecho también: `forge new app`, `host_t` y `modules`. Falta: `.proto` |
+| 5. Generador desde la base | En curso. Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), handlers, JSON, base de datos y contratos en `.f90f`, y glosario. Hecho también: `forge new app`, `forge dev`, `host_t` y `modules`. Falta: `.proto` |
 
 ## Qué funciona hoy
 

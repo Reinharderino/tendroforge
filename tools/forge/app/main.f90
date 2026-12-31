@@ -3,6 +3,7 @@
 !>     forge schema [--check] [app]        migraciones de app/migrations -> app/schema.snapshot
 !>     forge build  [--check] [rutas...]   cada .f90f -> el .f90 de al lado
 !>     forge new app <nombre> [--path ruta]   una app mínima que compila, corre y tiene su prueba
+!>     forge dev [app]                     traduce, compila y corre la app, y repite al cambiar un archivo
 !>
 !> Con --check no escriben nada y terminan con error si lo generado falta o quedó desfasado: así los usa
 !> la CI. Sin rutas, trabajan en el directorio actual. `forge transpile` es el nombre anterior de `build`
@@ -10,6 +11,7 @@
 program forge
   use, intrinsic :: iso_c_binding, only: c_associated, c_char, c_f_pointer, c_int, c_null_char, c_ptr, c_size_t
   use, intrinsic :: iso_fortran_env, only: error_unit, output_unit
+  use forge_dev, only: run_dev
   use forge_new, only: new_app
   use forge_schema, only: SNAPSHOT_NAME, parse_schema, schema_t
   use forge_schema_export, only: export_schema
@@ -35,6 +37,7 @@ program forge
   end interface
 
   character(len=:), allocatable :: command, argument
+  character(len=:), allocatable :: dev_root
   type(project_t) :: project
   logical :: check, failed
   integer :: i
@@ -42,6 +45,7 @@ program forge
   if (command_argument_count() < 1) call usage()
   command = argument_text(1)
   if (command == 'new') call create_app()
+  if (command == 'dev') call develop()
   if (command /= 'build' .and. command /= 'transpile' .and. command /= 'schema') call usage()
 
   check = .false.
@@ -65,8 +69,28 @@ contains
     write (error_unit, '(a)') 'uso: forge schema [--check] [app]'
     write (error_unit, '(a)') '     forge build  [--check] [rutas...]'
     write (error_unit, '(a)') '     forge new app <nombre> [--path <ruta a tendroforge>]'
+    write (error_unit, '(a)') '     forge dev [app]'
     stop 2, quiet=.true.
   end subroutine usage
+
+  !> `forge dev [app]`: traduce, compila y corre la app, y repite al cambiar un archivo. Termina con Ctrl-C.
+  subroutine develop()
+    dev_root = '.'
+    if (command_argument_count() >= 2) dev_root = argument_text(2)
+    call run_dev(dev_root, translate_all)
+    stop 0, quiet=.true.
+  end subroutine develop
+
+  !> Lo que hace `forge build` sobre la app, pero sin terminar el programa si algo falla.
+  subroutine translate_all(ok)
+    logical, intent(out) :: ok
+    failed = .false.
+    check = .false.
+    project = project_t()   ! lo que `scan` anotó en la vuelta anterior ya no vale
+    call scan_root(dev_root)
+    call process_root(dev_root)
+    ok = .not. failed
+  end subroutine translate_all
 
   !> `forge new app nombre [--path ruta]`: crea `./nombre` y termina.
   subroutine create_app()

@@ -1290,6 +1290,7 @@ Se corren desde `tools/forge`, con `fpm run forge -- <comando>`.
 | `build [rutas...]` | Traduce cada `.f90f` al `.f90` de al lado, con el `schema.snapshot` más cercano hacia arriba |
 | `transpile` | Nombre anterior de `build` |
 | `new app <nombre> [--path ruta]` | Crea `./nombre`: `fpm.toml`, `app/main.f90` con el host, `src/app.f90f` con `modules`, una primera ruta, `migrations/`, una prueba, un README y un `Dockerfile` independiente (imagen sin root con las fuentes del framework). Con `--path` la dependencia de TendroForge es local; sin él, la de GitHub. No toca un directorio que ya exista |
+| `dev [app]` | Traduce, compila y corre la app, y repite cada vez que cambia un `.f90f`, `.f90`, `.sql`, `.toml` o `schema.snapshot`. Si algo falla, la versión anterior sigue sirviendo y el error queda a la vista. Ctrl-C detiene la app y sale |
 | `--check` | Con `schema` o `build`: no escribe y falla si algo está desfasado. Lo usa la CI |
 
 Al cambiar una tabla: agrega la migración, corre `schema`, corre `build` y compila. Usa una base de desarrollo: una
