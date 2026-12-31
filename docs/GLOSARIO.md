@@ -76,6 +76,7 @@ antes de compilar; el resto del archivo pasa intacto. Este documento define cada
 | [`label`](#label) | páginas | Nombre visible de una columna |
 | [`columns`](#columns) | páginas | Columnas de la tabla, y su orden |
 | [`reference`](#reference) | páginas | Elige una clave foránea por su texto |
+| [`modules`](#modules) | archivo | La lista de módulos de la app, escrita por `forge build` |
 | [`from`](#from) | consulta | Tabla que se consulta |
 | [`where`](#where) | consulta | Condición |
 | [`select`](#select) | consulta | Columnas que se traen |
@@ -1119,6 +1120,45 @@ entity productos
   reference(precio, nombre)
 end entity
 ```
+
+## Módulos de la app
+
+#### `modules`
+
+Declara el módulo que une la app con `host_t`. `forge build` lo escribe: revisa todos los archivos bajo el directorio del
+`.f90f` que lo contiene, y por cada `register_x(app)` y cada tipo concreto que extienda `service_t` agrega la llamada
+correspondiente a `wire_modules(host)`.
+
+```f90f
+module saludos
+  use tendroforge, only: app_t
+  implicit none
+  private
+  public :: register_saludos
+contains
+  subroutine register_saludos(app)
+    type(app_t), intent(inout) :: app
+    call app%get('/', mostrar)
+  end subroutine register_saludos
+end module saludos
+
+modules app_modules
+```
+
+El `main` queda así, y no vuelve a cambiar cuando se agrega un módulo:
+
+```fortran
+type(host_t), target :: host
+call host%defaults()
+call wire_modules(host)
+call host%run()
+```
+
+- Un `register_x(app)` es una subrutina pública de un solo argumento, `app`. `entity x` cuenta como `register_x`.
+- Un servicio es un tipo concreto que extiende `service_t` y se puede construir sin argumentos (`x_t()`).
+- Servicios de otro paquete se agregan a mano con `host%use`: `forge` solo mira el directorio de la app.
+- Si no hay nada que registrar bajo ese directorio, es un error: un `modules` vacío casi siempre es un directorio equivocado.
+- `modules` no es palabra reservada fuera de esta forma.
 
 ## Consultas
 

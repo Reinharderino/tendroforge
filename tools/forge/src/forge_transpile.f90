@@ -16,6 +16,7 @@ module forge_transpile
   use forge_contract, only: close_match, is_interface_type, is_match, open_match, scope_t, translate_interface, translate_type
   use forge_db, only: is_db, translate_db
   use forge_entity, only: is_entity, translate_entity
+  use forge_modules, only: is_modules, translate_modules
   use forge_flow, only: close_handler, context_t, is_handler, is_request_read, is_try, open_handler, track_context, &
                         translate_request_read, translate_try
   use forge_json_type, only: has_json_type, is_json_type, translate_json_type
@@ -107,6 +108,10 @@ contains
           error = name//':'//number_text(error_line)//': '//message
           return
         end if
+        call add_generated()
+      else if (is_modules(code)) then
+        call translate_modules(known, name, code, generated, message)
+        if (fails()) return
         call add_generated()
       else if (is_json_type(code)) then
         if (.not. in_module) then

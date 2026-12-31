@@ -40,7 +40,7 @@ que solo usa `tendroforge_error`.
 | `PHASE_DOCS` (80) | panel `/admin`, `/_tf/api` | Necesitan ver todas las rutas |
 | `PHASE_FINAL` (90) | permisos y rol admin | Sincronizan con las rutas completas |
 
-Un servicio propio se agrega con `host%use(mi_servicio)` y se ordena solo. Un error de cualquier `configure` detiene el arranque con `stop 1`.
+Un servicio propio se agrega con `host%use(mi_servicio)` y se ordena solo. Con `modules app_modules` en un `.f90f`, `forge build` escribe `wire_modules(host)`: registra cada `register_x(app)` y agrega cada tipo concreto que extienda `service_t` bajo el directorio de la app, así que un módulo o servicio nuevo no obliga a editar el `main`. Un error de cualquier `configure` detiene el arranque con `stop 1`.
 
 ## Procesos
 

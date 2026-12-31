@@ -8,14 +8,11 @@ Demo en vivo y estado del proyecto: <https://forge.tendrolapio.cl>.
 program main
   use tendroforge
   implicit none
-  type(app_t), target :: app
-  type(config_t) :: config
-  type(error_t), allocatable :: error
+  type(host_t), target :: host
 
-  call load_config(config, error)
-  call app%get('/hola/{nombre}', saludar)
-  if (.not. allocated(error)) call run_server(app, config, error)
-  if (allocated(error)) call log_error(error%message)
+  call host%defaults()  ! configuración, base, sesiones, sondas, panel... según las variables de entorno
+  call host%app%get('/hola/{nombre}', saludar)
+  call host%run()
 contains
   subroutine saludar(request, response)
     type(request_t), intent(in) :: request
@@ -26,6 +23,8 @@ end program main
 ```
 
 Para hacer tu primera app paso a paso: [Primeros pasos](docs/wiki/Primeros-pasos.md).
+
+Cada servicio del framework (CORS, base, sesiones, OIDC, assets, sondas, panel, documentación) se configura solo cuando su variable de entorno está definida, y `host_t` los ordena por fase: ver [Arranque](docs/ARCHITECTURE.md#arranque). Las secciones siguientes mencionan `use_cors`, `use_database`, `use_sessions`... que `host%defaults()` ya llama; úsalos directamente solo si compones el arranque a mano.
 
 ## Probar
 

@@ -25,6 +25,7 @@ module forge_types
   !> La firma de un procedimiento. `declarations` es un "nombre=tipo|atributos|dimensiones" por línea.
   type :: procedure_t
     character(len=:), allocatable :: name, prefix, arguments, result, declarations
+    character(len=:), allocatable :: file
     logical :: is_function = .false.
     integer :: line = 0, owner = 0               !< owner: la interfaz que lo declara, o 0
     character(len=:), allocatable :: module
@@ -60,6 +61,8 @@ module forge_types
     procedure :: type_name
     procedure :: descends
     procedure :: concrete_cases
+    procedure :: registrations
+    procedure :: services
     procedure, private :: add_type
     procedure, private :: add_procedure
     procedure, private :: add_import
@@ -289,6 +292,7 @@ contains
             signature%owner = current_type
             signature%line = line
             signature%module = module
+            signature%file = file
             call self%add_procedure(signature)
             current_procedure = self%procedure_count
           else if (current_procedure > 0) then
@@ -322,9 +326,17 @@ contains
         current_type = self%type_count
         current_procedure = 0
         bindings = .false.
+      else if (first == 'entity' .and. is_identifier(second) .and. trim(adjustl(code)) == 'entity '//second) then
+        ! `entity tabla` genera `tabla_entity` con su register_tabla(app): se registra aquí porque el .f90 aún no existe.
+        signature = procedure_t(name='register_'//second, prefix='', arguments=' app ', result='', declarations=NL, &
+                                file=file, module=second//'_entity')
+        signature%line = line
+        call self%add_procedure(signature)
+        current_procedure = 0
       else if (index(first, 'end') /= 1 .and. read_procedure(code, signature)) then
         signature%line = line
         signature%module = module
+        signature%file = file
         call self%add_procedure(signature)
         current_procedure = self%procedure_count
       else if (current_procedure > 0) then
@@ -834,5 +846,73 @@ contains
       if (text(i:i) /= ' ') compact = compact//text(i:i)
     end do
   end function strip_blanks
+
+  ! ---- lo que una app compone ----
+
+  !> `modulo=procedimiento`, uno por línea y ordenados, de cada `register_x(app)` bajo `directory`.
+  function registrations(self, directory) result(lines)
+    class(project_t), intent(in) :: self
+    character(len=*), intent(in) :: directory
+    character(len=:), allocatable :: lines
+    integer :: i
+
+    lines = ''
+    do i = 1, self%procedure_count
+      associate (item => self%procedures(i))
+        if (item%owner /= 0 .or. item%is_function) cycle
+        if (index(item%name, 'register_') /= 1 .or. item%arguments /= ' app ') cycle
+        if (.not. under(item%file, directory)) cycle
+        call insert_sorted(lines, item%module//'='//item%name)
+      end associate
+    end do
+  end function registrations
+
+  !> `modulo=tipo`, ordenados, de cada tipo concreto bajo `directory` que extiende `service_t`, directo o no.
+  function services(self, directory) result(lines)
+    class(project_t), intent(in) :: self
+    character(len=*), intent(in) :: directory
+    character(len=:), allocatable :: lines
+    integer :: i, current, depth
+    logical :: is_service
+
+    lines = ''
+    do i = 1, self%type_count
+      if (self%types(i)%abstract .or. .not. under(self%types(i)%file, directory)) cycle
+      is_service = .false.
+      current = i
+      do depth = 1, MAX_DEPTH
+        if (current == 0) exit
+        if (self%types(current)%parent == 'service_t') then
+          is_service = .true.
+          exit
+        end if
+        current = parent_of(self, current)
+      end do
+      if (is_service) call insert_sorted(lines, self%types(i)%module//'='//to_lower(self%types(i)%name))
+    end do
+  end function services
+
+  !> ¿Está `file` bajo `directory`? Sin directorio, todo lo está.
+  pure logical function under(file, directory)
+    character(len=*), intent(in) :: file, directory
+    under = len(directory) == 0
+    if (.not. under) under = index(file, directory//'/') == 1
+  end function under
+
+  !> Agrega una línea a una lista ordenada. Mismo orden en cualquier máquina: `--check` depende de eso.
+  subroutine insert_sorted(lines, entry)
+    character(len=:), allocatable, intent(inout) :: lines
+    character(len=*), intent(in) :: entry
+    integer :: start, finish
+
+    start = 1
+    do while (start <= len(lines))
+      finish = start + index(lines(start:), NL) - 2
+      if (lines(start:finish) == entry) return          ! ya está
+      if (lgt(lines(start:finish), entry)) exit
+      start = finish + 2
+    end do
+    lines = lines(:start - 1)//entry//NL//lines(start:)
+  end subroutine insert_sorted
 
 end module forge_types

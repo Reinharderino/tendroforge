@@ -121,28 +121,24 @@ La columna `creada_en` llena sola el campo `creadaEn`. `texto` es `optional`: pu
 
 ## 5. El programa
 
+`notas/src/app.f90f` (una línea; `forge build` escribe en `app.f90` cada `register_x(app)` de `src/`, así que un módulo nuevo no cambia el `main`):
+
+```fortran
+modules app_modules
+```
+
 `notas/app/main.f90`:
 
 ```fortran
 program main
-  use tendroforge, only: app_t, config_t, error_t, load_config, log_error, register_health, run_server, use_database
-  use notas_http, only: register_notas
+  use tendroforge, only: host_t
+  use app_modules, only: wire_modules
   implicit none
-  type(app_t), target :: app
-  type(config_t) :: config
-  type(error_t), allocatable :: error
+  type(host_t), target :: host
 
-  call load_config(config, error)
-  if (.not. allocated(error)) call use_database(app, config, error)   ! aplica las migraciones
-  if (.not. allocated(error)) then
-    call register_health(app)
-    call register_notas(app)
-    call run_server(app, config, error)
-  end if
-  if (allocated(error)) then
-    call log_error(error%message)
-    stop 1, quiet=.true.
-  end if
+  call host%defaults()  ! base (aplica las migraciones), sondas, sesiones... según las variables de entorno
+  call wire_modules(host)
+  call host%run()
 end program main
 ```
 
