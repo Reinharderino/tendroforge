@@ -1,0 +1,11 @@
+// GENERADO por forge build desde categorias.f90f y schema.snapshot. No editar: cambia el .f90f o agrega una
+// migración y corre forge schema. Los números de campo no se reutilizan.
+syntax = "proto3";
+
+package hola.v1;
+
+// Una fila de categorias.
+message CategoriasRow {
+           int64 id = 1;
+           string nombre = 2;
+}

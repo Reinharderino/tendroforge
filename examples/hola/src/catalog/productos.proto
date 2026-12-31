@@ -1,0 +1,20 @@
+// GENERADO por forge build desde productos.f90f y schema.snapshot. No editar: cambia el .f90f o agrega una
+// migración y corre forge schema. Los números de campo no se reutilizan.
+syntax = "proto3";
+
+package hola.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Una fila de productos.
+message ProductosRow {
+           int64 id = 1;
+           string nombre = 2;
+  optional string descripcion = 3;
+           string precio = 4;  // numeric(12,2), como texto: proto3 no tiene decimal
+           int32 stock = 5;
+           bool activo = 6;
+  optional int64 categoria_id = 7;
+  optional int64 creado_por = 8;
+           google.protobuf.Timestamp creado_en = 10;
+}

@@ -14,6 +14,7 @@
 !> error con su línea, no una sorpresa en producción.
 module forge_entity
   use forge_entity_code, only: generate
+  use forge_proto, only: render_proto
   use forge_entity_model
   use forge_schema, only: schema_t
   use forge_text, only: IDENTIFIER_CHARACTERS, balanced, is_identifier, next_part, next_statement, next_word, &
@@ -58,8 +59,12 @@ contains
 
   !> `position` apunta tras la sentencia `header` y queda tras `end entity`. Si algo falla, `message`
   !> trae el problema y `error_line` la línea.
-  subroutine translate_entity(input, position, line_number, header, schema, generated, message, error_line)
+  subroutine translate_entity(input, position, line_number, header, schema, generated, message, error_line, package, source, proto)
     character(len=*), intent(in) :: input, header
+    character(len=*), intent(in), optional :: package, source  !< con `proto`: el paquete del .proto y el .f90f de origen
+    !> Con `package`: "tabla" NUL "texto del .proto" NUL. Lo escribe render_proto desde el snapshot y las columnas hidden.
+    character(len=:), allocatable, intent(out), optional :: proto
+    character(len=:), allocatable :: proto_text
     integer, intent(inout) :: position, line_number
     type(schema_t), intent(in) :: schema
     character(len=:), allocatable, intent(out) :: generated, message
@@ -106,6 +111,11 @@ contains
     call check_entity(entity, message)
     if (len(message) > 0) return
     call generate(entity, generated)
+    if (present(package) .and. present(source) .and. present(proto)) then
+      call render_proto(package, source, entity%table, entity%hidden, proto_text, message)
+      if (len(message) > 0) return
+      proto = entity%name//achar(0)//proto_text//achar(0)
+    end if
   end subroutine translate_entity
 
   ! ---- Lectura ----

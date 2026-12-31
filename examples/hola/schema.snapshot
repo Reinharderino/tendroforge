@@ -2,17 +2,17 @@
 version 1
 
 table categorias
-  column id bigint not_null generated primary_key
-  column nombre varchar(60) not_null
+  column id bigint not_null generated primary_key field 1
+  column nombre varchar(60) not_null field 2
 
 table productos
-  column id bigint not_null generated primary_key
-  column nombre varchar(80) not_null
-  column descripcion text
-  column precio numeric(12,2) not_null
-  column stock integer not_null default
-  column activo boolean not_null default
-  column categoria_id bigint references(categorias.id)
-  column creado_por bigint references(tf_users.id)
-  column costo numeric(12,2)
-  column creado_en timestamptz not_null default
+  column id bigint not_null generated primary_key field 1
+  column nombre varchar(80) not_null field 2
+  column descripcion text field 3
+  column precio numeric(12,2) not_null field 4
+  column stock integer not_null default field 5
+  column activo boolean not_null default field 6
+  column categoria_id bigint references(categorias.id) field 7
+  column creado_por bigint references(tf_users.id) field 8
+  column costo numeric(12,2) field 9
+  column creado_en timestamptz not_null default field 10

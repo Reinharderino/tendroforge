@@ -37,9 +37,13 @@ contains
   !> un bloque `entity`. Con `markers`, el archivo lleva marcas `# línea "archivo"`: gfortran las
   !> entiende sin -cpp y sus errores señalan la línea del .f90f, que es la que hay que corregir.
   !> `project` son los tipos de todos los archivos; sin él, solo se conocen los de `input`.
-  subroutine transpile_text(name, input, output, error, header_name, schema, markers, project)
+  subroutine transpile_text(name, input, output, error, header_name, schema, markers, project, protos, proto_package)
     character(len=*), intent(in) :: name, input
     character(len=:), allocatable, intent(out) :: output, error
+    !> Con `proto_package`: un .proto por cada `entity`, como "tabla" NUL "texto" NUL, uno tras otro.
+    character(len=:), allocatable, intent(out), optional :: protos
+    character(len=*), intent(in), optional :: proto_package
+    character(len=:), allocatable :: entity_proto
     character(len=*), intent(in), optional :: header_name
     type(schema_t), intent(in), optional :: schema
     logical, intent(in), optional :: markers
@@ -55,6 +59,7 @@ contains
 
     marked = .false.
     if (present(markers)) marked = markers
+    if (present(protos)) protos = ''
     if (present(project)) then
       known => project
     else
@@ -103,7 +108,13 @@ contains
                   'este directorio o en uno superior; créalo con forge schema'
           return
         end if
-        call translate_entity(input, position, line_number, code, schema, generated, message, error_line)
+        if (present(protos) .and. present(proto_package)) then
+          call translate_entity(input, position, line_number, code, schema, generated, message, error_line, &
+                                package=proto_package, source=source_name, proto=entity_proto)
+          if (allocated(entity_proto)) protos = protos//entity_proto
+        else
+          call translate_entity(input, position, line_number, code, schema, generated, message, error_line)
+        end if
         if (len(message) > 0) then
           error = name//':'//number_text(error_line)//': '//message
           return

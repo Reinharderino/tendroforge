@@ -1255,6 +1255,12 @@ De `entity productos` en `productos.f90f` sale `productos.f90`, con el módulo `
 Una columna llamada `init` o `column` lleva un guion bajo en Fortran (`row%init_`), porque `table_t` ya usa esos nombres. En
 JSON y en SQL conserva el suyo.
 
+De cada `entity` sale también `productos.proto`, junto al `.f90f`: un mensaje `ProductosRow` de proto3 con las columnas que
+la API expone (las `hidden` no salen), para que un cliente genere su código con sus propias herramientas. `numeric` va como
+`string`, `timestamptz` como `google.protobuf.Timestamp`, lo que admite nulo como `optional`, y los números de campo salen
+del snapshot, así que cambiar la tabla no rompe a los clientes ya compilados: una columna borrada queda `reserved`. El
+paquete es el `name` del `fpm.toml` más cercano, con `.v1`. `forge build --check` lo comprueba como al resto de lo generado.
+
 ## La API que resulta
 
 `list` responde:
@@ -1298,14 +1304,15 @@ migración que nombre otro esquema (`public.x`) actuaría sobre él.
 
 ## Formato de `schema.snapshot`
 
-Lo escribe `forge schema`; no se edita. Una línea por columna, para que un cambio se lea bien en un diff.
+Lo escribe `forge schema`; no se edita. Una línea por columna, para que un cambio se lea bien en un diff. Los números de `field` se conservan entre corridas: `forge schema` lee el snapshot anterior y solo asigna los de columnas nuevas.
 
 ```
 version 1
 
 table productos
-  column id bigint not_null generated primary_key
-  column categoria_id bigint references(categorias.id)
+  column id bigint not_null generated primary_key field 1
+  column categoria_id bigint references(categorias.id) field 7
+  reserved 9 costo
 ```
 
 | Palabra | Significado |
@@ -1318,6 +1325,8 @@ table productos
 | `generated` | La genera la base (identidad, `serial` o calculada): no se escribe |
 | `primary_key` | Es parte de la clave primaria |
 | `references(tabla.columna)` | Clave foránea de una columna |
+| `field N` | Número de campo del `.proto`. Una columna nueva toma el siguiente; no depende de la posición ni se reutiliza |
+| `reserved N nombre` | Una columna que se borró: su número queda reservado para siempre |
 
 ## Gramática
 

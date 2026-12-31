@@ -1,0 +1,30 @@
+// GENERADO por forge build desde gadgets.f90f y schema.snapshot. No editar: cambia el .f90f o agrega una
+// migración y corre forge schema. Los números de campo no se reutilizan.
+syntax = "proto3";
+
+package tendroforge.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Una fila de gadgets.
+message GadgetsRow {
+           string id = 1;  // uuid
+           string name = 2;
+  optional int32 init = 3;
+  optional string column = 4;
+  optional double peso = 5;
+  optional double alto = 6;
+  optional int32 nivel = 7;
+  optional string fecha = 8;  // fecha ISO 8601
+  optional google.protobuf.Timestamp hecho_en = 9;
+  optional bool activo = 10;
+  optional int64 grande = 11;
+  optional string precio = 12;  // numeric(8,2), como texto: proto3 no tiene decimal
+           int32 revision = 13;
+  optional int32 duplicado = 14;
+  optional string a = 16;
+  optional string b = 17;
+  optional string c = 18;
+  optional string d = 19;
+  optional string e = 20;
+}

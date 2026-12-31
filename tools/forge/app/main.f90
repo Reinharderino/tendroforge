@@ -11,9 +11,9 @@
 program forge
   use, intrinsic :: iso_c_binding, only: c_associated, c_char, c_f_pointer, c_int, c_null_char, c_ptr, c_size_t
   use, intrinsic :: iso_fortran_env, only: error_unit, output_unit
-  use forge_dev, only: run_dev
+  use forge_dev, only: package_name, run_dev
   use forge_new, only: new_app
-  use forge_schema, only: SNAPSHOT_NAME, parse_schema, schema_t
+  use forge_schema, only: SNAPSHOT_NAME, number_snapshot, parse_schema, schema_t
   use forge_schema_export, only: export_schema
   use forge_transpile, only: transpile_text
   use forge_types, only: project_t
@@ -153,7 +153,7 @@ contains
 
   subroutine process_schema(directory)
     character(len=*), intent(in) :: directory
-    character(len=:), allocatable :: snapshot
+    character(len=:), allocatable :: snapshot, previous
     type(error_t), allocatable :: problem
     logical :: exists
 
@@ -170,7 +170,10 @@ contains
       failed = .true.
       return
     end if
-    call store(directory//'/'//SNAPSHOT_NAME, snapshot, 'schema')
+    ! Los números de campo del .proto se conservan de una corrida a otra: no dependen de la posición de la columna.
+    call read_file(directory//'/'//SNAPSHOT_NAME, previous, exists)
+    if (.not. exists) previous = ''
+    call store(directory//'/'//SNAPSHOT_NAME, number_snapshot(snapshot, previous), 'schema')
   end subroutine process_schema
 
   !> Busca schema.snapshot en el directorio de `source` y sube hasta el primero de la ruta.
@@ -275,16 +278,18 @@ contains
 
   subroutine process_file(source)
     character(len=*), intent(in) :: source
-    character(len=:), allocatable :: input, output, error
+    character(len=:), allocatable :: input, output, error, protos, package
     type(schema_t) :: schema
     logical :: exists
+    integer :: start, finish, middle
 
     call read_file(source, input, exists)
+    package = app_package(source)
     call find_snapshot(source, schema, exists, error)
     if (len(error) == 0) then
       if (exists) then
         call transpile_text(source, input, output, error, header_name=base_name(source), schema=schema, markers=.true., &
-                            project=project)
+                            project=project, protos=protos, proto_package=package)
       else
         call transpile_text(source, input, output, error, header_name=base_name(source), markers=.true., project=project)
       end if
@@ -295,6 +300,16 @@ contains
       return
     end if
     call store(source(:len(source) - 1), output, 'build')  ! .f90f -> .f90
+    ! Un .proto por entity, junto al .f90f: "tabla" NUL "texto" NUL.
+    if (.not. allocated(protos)) return
+    start = 1
+    do while (start <= len(protos))
+      middle = start + index(protos(start:), achar(0)) - 1
+      finish = middle + index(protos(middle + 1:), achar(0))
+      call store(source(:index(source, '/', back=.true.))//protos(start:middle - 1)//'.proto', &
+                 protos(middle + 1:finish - 1), 'build')
+      start = finish + 1
+    end do
   end subroutine process_file
 
   !> Escribe `target` si cambió; con --check, solo avisa.
@@ -317,6 +332,30 @@ contains
       write (output_unit, '(a)') 'generado: '//target
     end if
   end subroutine store
+
+  !> El nombre del paquete proto de la app a la que pertenece `source`: el `name` del fpm.toml más cercano hacia arriba.
+  function app_package(source) result(package)
+    character(len=*), intent(in) :: source
+    character(len=:), allocatable :: package, directory
+    integer :: slash, i
+
+    directory = source
+    package = ''
+    do
+      slash = index(directory, '/', back=.true.)
+      if (slash == 0) then
+        directory = '.'
+      else
+        directory = directory(:slash - 1)
+      end if
+      package = package_name(directory)
+      if (len(package) > 0 .or. slash == 0 .or. directory == '.' .or. directory == '..') exit
+    end do
+    if (len(package) == 0) package = 'app'
+    do i = 1, len(package)
+      if (package(i:i) == '-') package(i:i) = '_'
+    end do
+  end function app_package
 
   function base_name(path) result(name)
     character(len=*), intent(in) :: path
