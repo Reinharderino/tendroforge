@@ -108,7 +108,6 @@ sumar htmx sigue sin validar: hoy no se usa.
 
 ## Pendiente de decidir
 
-- Licencia del proyecto.
 
 ## Límite principal
 

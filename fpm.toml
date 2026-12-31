@@ -1,6 +1,7 @@
 name = "tendroforge"
 version = "0.1.0"
 description = "Framework web para monolitos modulares en Fortran"
+license = "MIT"
 
 [build]
 auto-executables = false

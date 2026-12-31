@@ -454,3 +454,8 @@ Kubernetes o desde Secrets Manager en ECS. Cada worker abre una conexión: répl
 en el `max_connections` de PostgreSQL.
 
 El estado del proyecto está en [RESUMEN.md](RESUMEN.md). La arquitectura, las decisiones y lo que falta están en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Licencia
+
+[MIT](LICENSE). Las fuentes de `assets/` tienen la suya, SIL Open Font License: [Fraunces](assets/OFL-Fraunces.txt) y
+[Martian Mono](assets/OFL-MartianMono.txt).

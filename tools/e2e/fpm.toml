@@ -1,6 +1,7 @@
 name = "e2e"
 version = "0.1.0"
 description = "Pruebas de punta a punta de TendroForge contra el binario real, en Fortran"
+license = "MIT"
 
 [build]
 auto-executables = true
