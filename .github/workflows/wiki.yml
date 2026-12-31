@@ -1,0 +1,29 @@
+# Copia docs/wiki a la wiki de GitHub, que es un repositorio aparte. Lo editado directamente en la wiki se reemplaza.
+name: Wiki
+on:
+  push:
+    branches: [main]
+    paths: [docs/wiki/**, .github/workflows/wiki.yml]
+  workflow_dispatch:
+# GitHub no tiene un permiso solo para la wiki: escribir en ella exige contents.
+permissions:
+  contents: write
+concurrency: wiki
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with: {persist-credentials: false}
+      - env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone -q "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.wiki.git" "$RUNNER_TEMP/wiki"
+          find "$RUNNER_TEMP/wiki" -maxdepth 1 -name '*.md' -delete
+          cp docs/wiki/*.md "$RUNNER_TEMP/wiki/"
+          cd "$RUNNER_TEMP/wiki"
+          git add -A
+          if git diff --cached --quiet; then echo 'La wiki ya está al día'; exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -qm "docs: publicar docs/wiki de ${GITHUB_SHA::7}"
+          git push -q origin HEAD

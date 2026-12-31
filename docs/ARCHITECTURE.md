@@ -17,7 +17,7 @@
 | `tools/e2e/` | Pruebas de punta a punta en Fortran: arnés de procesos y sockets (shim POSIX mínimo) y un proveedor OIDC falso |
 | `tools/forge/` | CLI `forge`: `schema` lee la base y `build` convierte `.f90f` en `.f90`. Paquete fpm aparte |
 | `docs/GLOSARIO.md` | Definición de cada palabra del lenguaje `.f90f`. Las pruebas de `forge` exigen que esté completo |
-| `docs/wiki/` | Páginas de la wiki de GitHub: aquí se editan, y las mismas pruebas traducen sus ejemplos |
+| `docs/wiki/` | Páginas de la wiki de GitHub: aquí se editan, `wiki.yml` las publica, y las mismas pruebas traducen sus ejemplos |
 | `assets/` | Fuentes (Fraunces y Martian Mono, licencia OFL) y `tf.css`, el tema de las páginas del framework |
 | `deploy/` | Kubernetes y ECS |
 
