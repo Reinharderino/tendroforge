@@ -1,6 +1,7 @@
 !> Punto de entrada: `use tendroforge` da acceso a toda la API pública.
 module tendroforge
-  use tendroforge_app, only: app_t, handler_i, middleware_i, next_t, route_info_t, AUTHENTICATED
+  use tendroforge_app, only: app_t, handler_i, job_handler_i, job_t, middleware_i, next_t, route_info_t, AUTHENTICATED
+  use tendroforge_jobs, only: enqueue_job, run_next_job
   use tendroforge_api_docs, only: use_api_docs, API_DOCS_PATH, API_DOCS_PERMISSION
   use tendroforge_admin, only: use_admin, ADMIN_ROLE
   use tendroforge_admin_panel, only: use_admin_panel

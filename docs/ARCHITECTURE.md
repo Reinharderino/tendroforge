@@ -12,6 +12,7 @@
 | `src/crud/` | Lo que usa el código que genera `forge`: filas y entidades (`entity`, `rows`) y lo que comparten las páginas HTML (`pages`: marco, formularios, selectores y navegación) |
 | `src/services/` | Servicios del framework sin dominio propio: CORS, sondas, assets y documentación de la API. Cada uno lo agrega `host_t` |
 | `src/host/` | `host_t`: arranque de la app. Configura los servicios por fase (ver abajo) |
+| `src/jobs/` | La cola de trabajos en segundo plano sobre `tf_jobs`: encolar, reclamar, reintentar y el bucle del worker de trabajos |
 | `src/auth/` | Usuarios, sesiones, permisos y OIDC. Fronteras en C: `tendroforge_crypto.c` (libargon2, OpenSSL) y `tendroforge_fetch.c` (libcurl) |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
@@ -286,10 +287,42 @@ contrato para clientes tipados, y el servidor sigue hablando JSON.
   `google.protobuf.Timestamp`, `uuid` como `string` y las columnas que admiten nulo como `optional`.
 - **Compatibilidad:** `buf breaking` en la CI detecta cambios que rompen el wire format antes de integrar.
 
+## Trabajos en segundo plano
+
+La cola es una tabla, `tf_jobs` (migración 0004 del framework), y los workers de trabajos son procesos del mismo maestro:
+`supervise` reserva casillas tras las de los workers HTTP (`JOB_WORKERS`, por defecto uno si hay base de datos y la app registró
+`app%job` o `app%every`), las lanza con el mismo `fork` y las reemplaza con la misma espera anti-bucle. Un trabajo lento nunca
+ocupa un worker HTTP; es el límite principal que existía.
+
+```
+encolar ── INSERT tf_jobs (pending, run_at) ─────────────────────────────┐
+                                                                          ▼
+worker ── UPDATE ... WHERE id = (SELECT ... FOR UPDATE SKIP LOCKED) ── running + locked_until
+   │            ▲ también retoma un running cuyo locked_until venció
+   ├─ handler sin error ──> done
+   └─ handler con error ──> pending con run_at = now + backoff·2^(intento-1)   (dead al agotar max_attempts)
+```
+
+- **Al menos una vez, no exactamente una.** Si el worker muere a mitad, otro retoma el trabajo al vencer `JOB_TIMEOUT_S`. Un
+  handler debe poder repetirse: es la garantía honesta que da una cola sobre una base de datos sin transacción distribuida.
+- **Reclamar es una sola sentencia**, así que dos workers nunca toman el mismo trabajo, y `SKIP LOCKED` evita que se
+  esperen entre sí. Un trabajo vencido que ya gastó sus intentos no se retoma: queda `dead` (`give_up_lost`).
+- **Encolar es parte de la transacción de quien encola.** Dentro de `db_begin`/`db_commit` el trabajo existe solo si el resto se
+  confirma, sin la salida de dos fases que pediría un broker externo.
+- **Los handlers se registran en el maestro**, en `register_x(app)`, antes del `fork`: los workers de trabajos los heredan,
+  igual que las rutas. Por eso `app_t` guarda registros de largo fijo (un `allocatable` en un arreglo de tipos pierde memoria).
+- **Tareas periódicas** (`app%every`): cada worker lleva su propio reloj y al tocar intenta encolar con un lock consultivo
+  (`pg_try_advisory_xact_lock`) y un `NOT EXISTS`; solo una réplica inserta, y tampoco se repite dentro del intervalo.
+- **Sin `LISTEN/NOTIFY`.** Un worker libre mira la cola cada `JOB_POLL_MS`. Es suficiente para segundos de latencia; si hiciera falta
+  menos, el cambio es local a `run_job_worker`.
+- **Un handler que deja una transacción abierta** se revierte antes de contar el resultado: no contamina al siguiente trabajo.
+- **Visible**: `/admin/jobs` (`admin.jobs`) con conteos, filtros, reintento y borrado, todo auditado.
+
 ## Límites conocidos
 
-- Un handler lento ocupa a su worker: con N workers, N peticiones lentas a la vez bloquean el resto,
-  incluidas las sondas. Las consultas tienen tiempo máximo; el código Fortran del handler, no.
+- Un handler HTTP lento ocupa a su worker: con N workers, N peticiones lentas a la vez bloquean el resto,
+  incluidas las sondas. Las consultas tienen tiempo máximo; el código Fortran del handler, no. Lo lento se saca a
+  un [trabajo en segundo plano](#trabajos-en-segundo-plano).
 - Los logs de varios procesos comparten stdout. Una línea de más de 4 KiB podría mezclarse con otra.
 - JSON: se lee a un árbol completo (no en streaming); el tamaño lo acota `MAX_BODY_BYTES`.
   Una lista no puede ser el cuerpo de una petición leída con `request%json()`.

@@ -110,6 +110,11 @@ valgrind en `check.sh` lo detecta.
 | `MAX_BODY_BYTES` | `1048576` | Cuerpo máximo; por encima responde 413 |
 | `WORKERS` | CPUs disponibles | Procesos que atienden peticiones. Fíjalo en contenedores con cuota de CPU: la cuota no reduce las CPUs visibles |
 | `MAX_CONNECTIONS` | `1000` | Conexiones simultáneas, por worker |
+| `JOB_WORKERS` | auto | Procesos de trabajos en segundo plano. Sin valor: uno si hay base de datos y la app registró trabajos; `0` los apaga |
+| `JOB_POLL_MS` | `1000` | Cada cuánto mira la cola un worker sin trabajo |
+| `JOB_TIMEOUT_S` | `300` | Plazo de un trabajo: pasado, se da por perdido y otro worker lo retoma |
+| `JOB_BACKOFF_S` | `10` | Espera antes del primer reintento; se duplica en cada intento, hasta una hora |
+| `JOB_KEEP_DAYS` | `7` | Los trabajos terminados se borran pasado este tiempo |
 | `IDLE_TIMEOUT_S` | `30` | Cierra conexiones sin actividad |
 | `SHUTDOWN_GRACE_S` | `20` | Tiempo para terminar peticiones al recibir SIGTERM |
 | `CORS_ORIGINS` | vacío (apagado) | Orígenes exactos separados por comas, como `https://app.example.com,http://localhost:5173`, o `*` |
@@ -364,6 +369,42 @@ tabla por consulta y hasta 16 columnas en `select`.
 - Errores con código estable: `db.invalid_value`, `db.unique_violation`, `db.foreign_key_violation`, `db.not_null_violation`,
   `db.check_violation`, `db.timeout`, `db.unavailable`, `db.error`...
 - `/health/ready` responde 503 mientras la base no esté disponible.
+
+### Trabajos en segundo plano
+
+Lo lento o lo que puede fallar (enviar un correo, generar un informe, llamar a un servicio externo) no debe ocupar a un
+worker que atiende peticiones. La cola vive en PostgreSQL (`tf_jobs`), sin otro servicio que mantener:
+
+```fortran
+! En register_x(app), antes del fork: quién ejecuta cada tipo de trabajo.
+call app%job('correo.enviar', enviar_correo)
+call app%every('informe.diario', 86400)          ! uno cada 24 h (el tipo 'informe.diario' necesita su handler)
+
+! Desde un handler HTTP, o desde otro trabajo.
+call enqueue_job('correo.enviar', '{"para": "ana@example.com"}', error)
+call enqueue_job('informe.diario', '{}', error, delay_s=60, max_attempts=3)
+
+subroutine enviar_correo(job, error)
+  type(job_t), intent(in) :: job              ! job%payload es JSON; job%attempts cuenta el intento actual
+  type(error_t), allocatable, intent(out) :: error
+  ! Devolver un error reintenta con espera; un handler debe poder repetirse sin daño.
+end subroutine enviar_correo
+```
+
+- **Procesos aparte.** El maestro lanza `JOB_WORKERS` procesos dedicados (por defecto uno, si hay base de datos y la app registró
+  `app%job` o `app%every`) y los reemplaza si mueren. Un trabajo lento no ocupa un worker HTTP.
+- **Al menos una vez.** Un worker reclama con `FOR UPDATE SKIP LOCKED` y fija un plazo (`JOB_TIMEOUT_S`). Si muere o tarda más,
+  otro lo retoma. Con SIGTERM termina el trabajo en curso antes de salir.
+- **Reintentos.** Un error del handler devuelve el trabajo a la cola esperando `JOB_BACKOFF_S` y el doble en cada intento (hasta
+  una hora). Agotados `max_attempts` (5 por defecto) queda `dead` con su último error.
+- **Transaccional.** Encolar dentro de `db_begin`/`db_commit` crea el trabajo solo si el resto se confirma.
+- **Tareas periódicas.** `app%every` no duplica entre réplicas ni entre reinicios: no encola si ya hay uno pendiente o en curso, ni
+  si se creó otro del mismo tipo dentro del intervalo.
+- **A la vista.** `/admin/jobs` (permiso `admin.jobs`) lista la cola, filtra por estado y tipo, y reintenta o borra. Los terminados
+  se borran a los `JOB_KEEP_DAYS` días; los `dead` se quedan hasta que alguien los vea.
+
+No hay `LISTEN/NOTIFY`: un worker sin nada que hacer mira la cola cada `JOB_POLL_MS` (1 s). Una cola que necesite milisegundos
+de latencia pediría eso.
 
 ### Migraciones
 

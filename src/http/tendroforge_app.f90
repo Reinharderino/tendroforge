@@ -1,5 +1,6 @@
 !> Aplicación: rutas y middleware. No conoce sockets, así que se prueba sin red.
 module tendroforge_app
+  use, intrinsic :: iso_fortran_env, only: int64
   use tendroforge_error, only: error_t
   use tendroforge_http, only: request_t, response_t
   use tendroforge_json, only: json_parse, json_t
@@ -8,7 +9,7 @@ module tendroforge_app
   use tendroforge_url, only: parse_form, percent_decode
   implicit none
   private
-  public :: app_t, next_t, handler_i, middleware_i, route_info_t, AUTHENTICATED
+  public :: app_t, next_t, handler_i, middleware_i, route_info_t, AUTHENTICATED, job_t, job_handler_i, MAX_JOB_KIND
 
   !> Como `permission=`: basta con haber iniciado sesión.
   character(len=*), parameter :: AUTHENTICATED = '*'
@@ -29,6 +30,28 @@ module tendroforge_app
     procedure(handler_i), pointer, nopass :: handler => null()
   end type route_t
 
+  !> Un trabajo en segundo plano tal como lo recibe su handler.
+  type :: job_t
+    integer(int64) :: id = 0
+    character(len=:), allocatable :: kind
+    character(len=:), allocatable :: payload   !< JSON
+    integer :: attempts = 0                    !< con este intento incluido
+    integer :: max_attempts = 0
+  end type job_t
+
+  integer, parameter :: MAX_JOB_KIND = 100
+
+  !> Largo fijo a propósito: un componente allocatable en un arreglo de tipos pierde memoria en gfortran 13 y 14.
+  type :: job_entry_t
+    character(len=MAX_JOB_KIND) :: kind = ''
+    procedure(job_handler_i), pointer, nopass :: run => null()
+  end type job_entry_t
+
+  type :: schedule_entry_t
+    character(len=MAX_JOB_KIND) :: kind = ''
+    integer :: interval_s = 0
+  end type schedule_entry_t
+
   type :: middleware_t
     procedure(middleware_i), pointer, nopass :: run => null()
   end type middleware_t
@@ -37,6 +60,8 @@ module tendroforge_app
     private
     type(route_t), allocatable :: routes(:)
     type(middleware_t), allocatable :: middleware(:)
+    type(job_entry_t), allocatable :: job_entries(:)
+    type(schedule_entry_t), allocatable :: schedule_entries(:)
   contains
     procedure :: get => app_get
     procedure :: post => app_post
@@ -44,6 +69,13 @@ module tendroforge_app
     procedure :: patch => app_patch
     procedure :: delete => app_delete
     procedure :: use => app_use
+    procedure :: job => app_job
+    procedure :: every => app_every
+    procedure :: run_job
+    procedure :: job_count
+    procedure :: schedule_count
+    procedure :: schedule_kind
+    procedure :: schedule_interval
     procedure :: handle
     procedure :: declared_permissions
     procedure :: routes_info
@@ -60,6 +92,13 @@ module tendroforge_app
   end type next_t
 
   abstract interface
+    !> Lo que corre un worker de trabajos. Si `error` vuelve asignado el intento falla y se reintenta con espera.
+    subroutine job_handler_i(job, error)
+      import :: job_t, error_t
+      type(job_t), intent(in) :: job
+      type(error_t), allocatable, intent(out) :: error
+    end subroutine job_handler_i
+
     subroutine handler_i(request, response)
       import :: request_t, response_t
       type(request_t), intent(in) :: request
@@ -127,6 +166,89 @@ contains
     if (.not. allocated(self%middleware)) allocate (self%middleware(0))
     self%middleware = [self%middleware, entry]
   end subroutine app_use
+
+  !> Registra quién ejecuta los trabajos de tipo `kind` (por ejemplo, 'correo.enviar'). Un tipo tiene un solo handler.
+  !> Los registra `register_x(app)`, en el maestro, antes del fork: los workers de trabajos ya lo traen.
+  subroutine app_job(self, kind, handler)
+    class(app_t), intent(inout) :: self
+    character(len=*), intent(in) :: kind
+    procedure(job_handler_i) :: handler
+    type(job_entry_t) :: entry
+    integer :: i
+
+    call check_job_kind(kind)
+    if (.not. allocated(self%job_entries)) allocate (self%job_entries(0))
+    do i = 1, size(self%job_entries)
+      if (trim(self%job_entries(i)%kind) == kind) error stop 'tendroforge: dos handlers para el trabajo '//kind
+    end do
+    entry%kind = kind
+    entry%run => handler
+    self%job_entries = [self%job_entries, entry]
+  end subroutine app_job
+
+  !> Encola un trabajo de tipo `kind` cada `interval_s` segundos mientras haya un worker de trabajos. No encola si ya hay
+  !> uno pendiente o en curso, ni si se creó otro del mismo tipo dentro del intervalo: varias réplicas no lo duplican.
+  subroutine app_every(self, kind, interval_s)
+    class(app_t), intent(inout) :: self
+    character(len=*), intent(in) :: kind
+    integer, intent(in) :: interval_s
+    type(schedule_entry_t) :: entry
+
+    call check_job_kind(kind)
+    if (interval_s < 1) error stop 'tendroforge: el intervalo de '//kind//' debe ser de al menos un segundo'
+    if (.not. allocated(self%schedule_entries)) allocate (self%schedule_entries(0))
+    entry%kind = kind
+    entry%interval_s = interval_s
+    self%schedule_entries = [self%schedule_entries, entry]
+  end subroutine app_every
+
+  subroutine check_job_kind(kind)
+    character(len=*), intent(in) :: kind
+    if (len(kind) < 1 .or. len(kind) > MAX_JOB_KIND) error stop 'tendroforge: el tipo de un trabajo mide entre 1 y 100 caracteres'
+  end subroutine check_job_kind
+
+  !> Ejecuta el handler del tipo de `job`. `found` es falso si nadie lo registró (la app cambió, por ejemplo).
+  subroutine run_job(self, job, error, found)
+    class(app_t), intent(in) :: self
+    type(job_t), intent(in) :: job
+    type(error_t), allocatable, intent(out) :: error
+    logical, intent(out) :: found
+    integer :: i
+
+    found = .false.
+    if (.not. allocated(self%job_entries)) return
+    do i = 1, size(self%job_entries)
+      if (trim(self%job_entries(i)%kind) /= job%kind) cycle
+      found = .true.
+      call self%job_entries(i)%run(job, error)
+      return
+    end do
+  end subroutine run_job
+
+  pure integer function job_count(self)
+    class(app_t), intent(in) :: self
+    job_count = 0
+    if (allocated(self%job_entries)) job_count = size(self%job_entries)
+  end function job_count
+
+  pure integer function schedule_count(self)
+    class(app_t), intent(in) :: self
+    schedule_count = 0
+    if (allocated(self%schedule_entries)) schedule_count = size(self%schedule_entries)
+  end function schedule_count
+
+  function schedule_kind(self, i) result(kind)
+    class(app_t), intent(in) :: self
+    integer, intent(in) :: i
+    character(len=:), allocatable :: kind
+    kind = trim(self%schedule_entries(i)%kind)
+  end function schedule_kind
+
+  integer function schedule_interval(self, i)
+    class(app_t), intent(in) :: self
+    integer, intent(in) :: i
+    schedule_interval = self%schedule_entries(i)%interval_s
+  end function schedule_interval
 
   !> summary y los ejemplos solo alimentan la documentación (/_tf/api). Un ejemplo es JSON y se valida aquí.
   subroutine add_route(self, method, pattern, handler, permission, summary, request_example, response_example)

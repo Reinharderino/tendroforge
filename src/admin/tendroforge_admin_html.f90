@@ -11,9 +11,9 @@ module tendroforge_admin_html
   public :: admin_page, notice, csrf_field, post_button, parse_id, lease_value, hidden, cell, read_admin_form, chip, &
             choose
 
-  character(len=*), parameter :: SECTIONS(5) = [character(len=7) :: 'users', 'roles', 'clients', 'oidc', 'audit']
-  character(len=*), parameter :: LABELS(5) = [character(len=16) :: 'Usuarios', 'Roles', 'Clientes de API', &
-                                                                   'OIDC', 'Auditoría']
+  character(len=*), parameter :: SECTIONS(6) = [character(len=7) :: 'users', 'roles', 'clients', 'oidc', 'jobs', 'audit']
+  character(len=*), parameter :: LABELS(6) = [character(len=16) :: 'Usuarios', 'Roles', 'Clientes de API', 'OIDC', 'Trabajos', &
+                                                                   'Auditoría']
 
 contains
 

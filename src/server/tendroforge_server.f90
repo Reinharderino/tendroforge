@@ -10,6 +10,7 @@ module tendroforge_server
   use tendroforge_config, only: config_t
   use tendroforge_error, only: error_t, fail
   use tendroforge_health, only: is_health_path
+  use tendroforge_jobs, only: run_job_worker
   use tendroforge_http, only: new_request, request_t, response_t
   use tendroforge_log, only: log_error, log_info, log_request
   use tendroforge_text, only: from_buffer => from_c_buffer, from_c => from_c_string, to_text
@@ -174,7 +175,7 @@ contains
       return
     end if
     call log_info('listening on '//config%bind_address//':'//to_text(config%port)//' with '// &
-                  to_text(config%workers)//' workers')
+                  to_text(config%workers)//' workers and '//to_text(job_worker_count(config))//' job workers')
     call supervise(listener, config)
     call log_info('stopped')
   end subroutine run_server
@@ -183,8 +184,8 @@ contains
   subroutine supervise(listener, config)
     integer(c_int), intent(in) :: listener
     type(config_t), intent(in) :: config
-    integer(c_int) :: pids(config%workers), pid, status
-    integer(int64) :: started(config%workers), not_before(config%workers), now
+    integer(c_int) :: pids(config%workers + job_worker_count(config)), pid, status
+    integer(int64) :: started(config%workers + job_worker_count(config)), not_before(config%workers + job_worker_count(config)), now
     integer :: slot
 
     pids = 0
@@ -218,7 +219,10 @@ contains
       integer(c_int) :: pid
 
       pid = tendroforge_spawn_worker()
-      if (pid == 0) call serve(listener, config)
+      if (pid == 0) then
+        if (slot > config%workers) call serve_jobs(listener, config)
+        call serve(listener, config)
+      end if
       if (pid < 0) then
         call log_error('could not start a worker: '//from_c(strerror(-pid)))
         not_before(slot) = now + ticks(RESPAWN_DELAY_MS)
@@ -258,6 +262,27 @@ contains
       end if
     end do
   end subroutine stop_workers
+
+  !> Los procesos de trabajos en segundo plano: `JOB_WORKERS`, o uno si hay base de datos y la app registró trabajos o
+  !> tareas periódicas. Sin base de datos no hay cola: ninguno.
+  pure integer function job_worker_count(config) result(count)
+    type(config_t), intent(in) :: config
+
+    count = max(config%job_workers, 0)
+    if (config%job_workers >= 0) return
+    if (len(config%database_url) == 0 .or. .not. associated(active_app)) return
+    if (active_app%job_count() + active_app%schedule_count() > 0) count = 1
+  end function job_worker_count
+
+  !> Vida de un worker de trabajos. Nunca vuelve: el proceso termina aquí.
+  subroutine serve_jobs(listener, config)
+    integer(c_int), intent(in) :: listener
+    type(config_t), intent(in) :: config
+
+    call tendroforge_close_socket(listener)  ! no atiende peticiones: que el puerto lo cierre el maestro
+    call run_job_worker(active_app, config)
+    stop 0, quiet=.true.
+  end subroutine serve_jobs
 
   !> Vida de un worker. Nunca vuelve: el proceso termina aquí.
   subroutine serve(listener, config)

@@ -1,7 +1,7 @@
 !> Entrada HTTP del módulo: traduce peticiones al dominio y sus resultados a respuestas. La portada con el formulario
 !> de saludo está en landing_http.
 module greetings_http
-  use tendroforge, only: app_t
+  use tendroforge, only: app_t, error_t, job_t, json_parse, log_info
   use greetings_domain, only: greet
   implicit none
   private
@@ -19,7 +19,24 @@ contains
                  response_example='{"message": "Hola, Ana"}')
     call app%post('/api/hello', create_greeting, summary='Saluda a partir de un JSON.', &
                   request_example='{"name": "Ana"}', response_example='{"message": "Hola, Ana"}')
+    ! Un trabajo en segundo plano, como ejemplo: `enqueue_job('greetings.record', '{"name": "Ana"}', error)` lo encola y
+    ! lo ejecuta el worker de trabajos, no el que atiende HTTP. Hace falta DATABASE_URL.
+    call app%job('greetings.record', record_greeting)
   end subroutine register_greetings
+
+  !> El payload es JSON: un `type, json` lo lee igual que a una petición. Devolver un error reintenta con espera.
+  subroutine record_greeting(job, error)
+    type(job_t), intent(in) :: job
+    type(error_t), allocatable, intent(out) :: error
+    type(name_t) :: person
+    character(len=:), allocatable :: greeting
+
+    call json_parse(job%payload, person, error)
+    if (allocated(error)) return
+    call greet(person%name, greeting, error)
+    if (allocated(error)) return
+    call log_info('greeting recorded: '//greeting)
+  end subroutine record_greeting
 
   handler show_greeting
     character(len=:), allocatable :: greeting

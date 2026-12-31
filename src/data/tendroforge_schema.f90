@@ -18,7 +18,7 @@ module tendroforge_schema
 contains
 
   pure integer function framework_migration_count()
-    framework_migration_count = 3
+    framework_migration_count = 4
   end function framework_migration_count
 
   subroutine framework_migration(position, version, name, script)
@@ -165,6 +165,29 @@ contains
         'CREATE INDEX tf_audit_log_at ON tf_audit_log (at DESC);'//NL// &
         'CREATE INDEX tf_audit_log_actor ON tf_audit_log (actor_user_id, at DESC);'//NL// &
         'CREATE INDEX tf_audit_log_target ON tf_audit_log (target_type, target_id, at DESC);'//NL
+    case (4)
+      version = 4
+      name = '0004_trabajos'
+      script = &
+        '-- Cola de trabajos en segundo plano. Un worker reclama con FOR UPDATE SKIP LOCKED; un trabajo que no termina'//NL// &
+        '-- antes de locked_until se da por perdido y otro lo retoma (al menos una vez). Los reintentos esperan run_at.'//NL// &
+        'CREATE TABLE tf_jobs ('//NL// &
+        '  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,'//NL// &
+        '  kind text NOT NULL CHECK (length(kind) BETWEEN 1 AND 100),'//NL// &
+        '  payload jsonb NOT NULL DEFAULT ''{}'','//NL// &
+        '  status text NOT NULL DEFAULT ''pending'' CHECK (status IN (''pending'', ''running'', ''done'', ''dead'')),'//NL// &
+        '  attempts integer NOT NULL DEFAULT 0,'//NL// &
+        '  max_attempts integer NOT NULL DEFAULT 5 CHECK (max_attempts >= 1),'//NL// &
+        '  run_at timestamptz NOT NULL DEFAULT now(),'//NL// &
+        '  locked_until timestamptz,'//NL// &
+        '  locked_by text,'//NL// &
+        '  last_error text NOT NULL DEFAULT '''','//NL// &
+        '  created_at timestamptz NOT NULL DEFAULT now(),'//NL// &
+        '  finished_at timestamptz'//NL// &
+        ');'//NL// &
+        'CREATE INDEX tf_jobs_due ON tf_jobs (run_at, id) WHERE status = ''pending'';'//NL// &
+        'CREATE INDEX tf_jobs_running ON tf_jobs (locked_until) WHERE status = ''running'';'//NL// &
+        'CREATE INDEX tf_jobs_kind ON tf_jobs (kind, created_at DESC);'//NL
     case default
       error stop 'tendroforge: migración del framework inexistente'
     end select

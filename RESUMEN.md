@@ -83,6 +83,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Primera base de datos | PostgreSQL |
 | Despliegue | Una imagen por monolito, para Kubernetes o ECS |
 | Concurrencia | Prefork: un maestro y N workers de un hilo |
+| Trabajos en segundo plano | Cola en PostgreSQL (`tf_jobs`, `SKIP LOCKED`), procesos dedicados supervisados por el maestro, al menos una vez, reintentos con backoff exponencial, `dead` visible en `/admin/jobs`; sin broker externo |
 | Migraciones | SQL versionado, aplicado al arrancar con un advisory lock |
 | JSON | Parser propio, estricto y con límites; acceso con JSON Pointer |
 | Contraseñas | Argon2id (libargon2) con los parámetros de OWASP |
@@ -112,9 +113,9 @@ sumar htmx sigue sin validar: hoy no se usa.
 
 ## Límite principal
 
-Cada worker atiende una petición a la vez: con N workers, N peticiones lentas bloquean el resto. Las
+Cada worker HTTP atiende una petición a la vez: con N workers, N peticiones lentas bloquean el resto. Las
 consultas a PostgreSQL tienen tiempo máximo (`DATABASE_STATEMENT_TIMEOUT_MS`); el código del handler,
-no.
+no. Lo lento va a un trabajo en segundo plano (cola en PostgreSQL, procesos aparte): ver el README.
 
 gfortran 13 y 14 pierden memoria con constructores de arreglos (`[a, b]`) de tipos con componentes
 allocatable. El framework los evita y valgrind en la CI detecta cualquier fuga nueva; el código de las

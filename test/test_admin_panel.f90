@@ -15,7 +15,7 @@ program test_admin_panel
   implicit none
 
   character(len=*), parameter :: SCHEMA = 'tf_admin_panel_test', PASSWORD = 'una contraseña larga de verdad'
-  character(len=*), parameter :: ALL = ' admin.panel admin.users admin.roles admin.clients admin.oidc admin.audit '
+  character(len=*), parameter :: ALL = ' admin.panel admin.users admin.roles admin.clients admin.oidc admin.jobs admin.audit '
   type(app_t) :: app
   type(config_t) :: config
   type(error_t), allocatable :: error
@@ -51,6 +51,7 @@ program test_admin_panel
   call test_roles()
   call test_clients()
   call test_oidc()
+  call test_jobs()
   call test_audit()
   call finish()
 
@@ -233,6 +234,41 @@ contains
     call check('borra proveedor', response%status == 200 .and. &
                scalar('SELECT count(*)::text AS v FROM tf_oidc_providers') == '0')
   end subroutine test_oidc
+
+  subroutine test_jobs()
+    call db_execute('INSERT INTO tf_jobs (kind, status, attempts, max_attempts, last_error) VALUES '// &
+                    '(''correo.enviar'', ''dead'', 3, 3, ''smtp.down: <b>sin conexión</b>''), '// &
+                    '(''correo.enviar'', ''pending'', 0, 5, ''''), (''informe'', ''done'', 1, 5, ''''), '// &
+                    '(''informe'', ''running'', 1, 5, '''')', error=error)
+    call send('GET', '/admin/jobs')
+    call check('lista la cola con sus conteos', response%status == 200 .and. has('correo.enviar') .and. has('informe') .and. &
+               has('1 pendientes') .and. has('1 en curso') .and. has('1 terminados') .and. has('1 dead'))
+    call check('el error se escapa', has('&lt;b&gt;sin conexión') .and. .not. has('<b>sin'))
+    call check('aparece en la navegación', has('href="/admin/jobs"'))
+    call send('GET', '/admin/jobs?status=dead')
+    call check('filtra por estado', has('smtp.down') .and. .not. has('informe'))
+    call send('GET', '/admin/jobs?kind=inf&status=nada')
+    call check('filtra por prefijo de tipo e ignora un estado inválido', has('informe') .and. .not. has('correo.enviar'))
+    call send('GET', '/admin/jobs', permissions=' admin.panel ')
+    call check('exige admin.jobs', response%status == 403)
+
+    call send('POST', '/admin/jobs/1/retry', '')
+    call check('reintenta un trabajo dead', response%status == 200 .and. has('Trabajo devuelto a la cola') .and. &
+               scalar('SELECT status AS v FROM tf_jobs WHERE id = 1') == 'pending' .and. &
+               scalar('SELECT attempts::text AS v FROM tf_jobs WHERE id = 1') == '0')
+    call send('POST', '/admin/jobs/2/retry', '')
+    call check('uno pendiente no se reintenta', response%status == 422)
+    call send('POST', '/admin/jobs/4/delete', '')
+    call check('uno en curso no se borra', response%status == 422 .and. &
+               scalar('SELECT count(*)::text AS v FROM tf_jobs WHERE id = 4') == '1')
+    call send('POST', '/admin/jobs/3/delete', '')
+    call check('borra uno terminado', response%status == 200 .and. &
+               scalar('SELECT count(*)::text AS v FROM tf_jobs WHERE id = 3') == '0')
+    call send('POST', '/admin/jobs/abc/retry', '')
+    call check('un id que no es número: 404', response%status == 404)
+    call check('queda en la auditoría', scalar('SELECT count(*)::text AS v FROM tf_audit_log '// &
+               'WHERE action = ''admin.job_retried'' AND target_id = ''1''') == '1')
+  end subroutine test_jobs
 
   subroutine test_audit()
     integer :: i

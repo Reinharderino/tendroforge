@@ -10,6 +10,7 @@ module tendroforge_admin_panel
   use tendroforge_admin_audit, only: register_admin_audit
   use tendroforge_admin_html, only: admin_page
   use tendroforge_admin_integrations, only: register_admin_integrations
+  use tendroforge_admin_jobs, only: register_admin_jobs
   use tendroforge_admin_roles, only: register_admin_roles
   use tendroforge_admin_users, only: register_admin_users
   use tendroforge_app, only: app_t
@@ -33,6 +34,7 @@ contains
     call register_admin_users(app)
     call register_admin_roles(app)
     call register_admin_integrations(app)
+    call register_admin_jobs(app)
     call register_admin_audit(app)
   end subroutine use_admin_panel
 
@@ -48,6 +50,8 @@ contains
                   '(SELECT count(*) FROM tf_roles) AS roles, '// &
                   '(SELECT count(*) FROM tf_api_clients WHERE NOT disabled) AS clients, '// &
                   '(SELECT count(*) FROM tf_oidc_providers WHERE enabled) AS providers, '// &
+                  '(SELECT count(*) FROM tf_jobs WHERE status = ''dead'') AS dead_jobs, '// &
+                  '(SELECT count(*) FROM tf_jobs WHERE status IN (''pending'', ''running'')) AS open_jobs, '// &
                   '(SELECT count(*) FROM tf_audit_log WHERE at > now() - interval ''1 day'') AS events', &
                   result=counts, error=error)
     if (allocated(error)) then
@@ -60,6 +64,8 @@ contains
     html = html//tile(request, 'roles', 'Roles', counts%as_text(1, 'roles')//' roles y sus permisos')
     html = html//tile(request, 'clients', 'Clientes de API', counts%as_text(1, 'clients')//' activos')
     html = html//tile(request, 'oidc', 'OIDC', counts%as_text(1, 'providers')//' proveedores habilitados')
+    html = html//tile(request, 'jobs', 'Trabajos', counts%as_text(1, 'open_jobs')//' en la cola · '// &
+                      counts%as_text(1, 'dead_jobs')//' dead')
     html = html//tile(request, 'audit', 'Auditoría', counts%as_text(1, 'events')//' eventos en 24 h')
     html = html//'</div>'
     call admin_page(request, response, 'Administración', html)

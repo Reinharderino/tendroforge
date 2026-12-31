@@ -19,6 +19,13 @@ module tendroforge_config
     integer :: idle_timeout_s = 0
     integer :: shutdown_grace_s = 0
     integer :: workers = 0
+    !> Procesos que ejecutan trabajos en segundo plano. -1 (sin JOB_WORKERS): uno si hay base de datos y la app registró
+    !> trabajos, ninguno si no.
+    integer :: job_workers = -1
+    integer :: job_poll_ms = 1000       !< cada cuánto mira la cola un worker sin nada que hacer
+    integer :: job_timeout_s = 300      !< plazo de un trabajo: pasado, se da por perdido y otro worker lo retoma
+    integer :: job_backoff_s = 10       !< base del reintento: 10, 20, 40... segundos (tope: una hora)
+    integer :: job_keep_days = 7        !< los terminados se borran pasado este tiempo
     type(string_t), allocatable :: cors_origins(:)  !< vacío: CORS apagado; '*' acepta cualquiera
     logical :: cors_credentials = .false.
     character(len=:), allocatable :: cors_headers
@@ -71,6 +78,16 @@ contains
     if (allocated(error)) return
     call read_integer('WORKERS', min(int(tendroforge_cpu_count()), MAX_WORKERS), 1, MAX_WORKERS, &
                       config%workers, error)
+    if (allocated(error)) return
+    call read_integer('JOB_WORKERS', -1, -1, MAX_WORKERS, config%job_workers, error)
+    if (allocated(error)) return
+    call read_integer('JOB_POLL_MS', 1000, 50, 60000, config%job_poll_ms, error)
+    if (allocated(error)) return
+    call read_integer('JOB_TIMEOUT_S', 300, 5, 86400, config%job_timeout_s, error)
+    if (allocated(error)) return
+    call read_integer('JOB_BACKOFF_S', 10, 1, 3600, config%job_backoff_s, error)
+    if (allocated(error)) return
+    call read_integer('JOB_KEEP_DAYS', 7, 1, 3650, config%job_keep_days, error)
     if (allocated(error)) return
     call read_cors(config, error)
     if (allocated(error)) return

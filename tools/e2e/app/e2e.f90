@@ -12,7 +12,7 @@ program e2e
                          start_server, now_ms, wait_listening
   use tendroforge_app, only: app_t
   use tendroforge_config, only: config_t, load_config
-  use tendroforge_database, only: db_disconnect, db_execute, use_database
+  use tendroforge_database, only: db_disconnect, db_execute, db_query, result_t, use_database
   use tendroforge_error, only: error_t
   use tendroforge_json, only: json_parse, json_t
   use tendroforge_text, only: to_lower, to_text
@@ -41,6 +41,7 @@ program e2e
   call test_workers()
   call test_cors()
   call test_database()
+  call test_jobs()
   call test_migrations()
   call test_auth()
   call test_startup_errors()
@@ -235,6 +236,170 @@ contains
     if (at > 0 .and. at + len(MARK) + 42 <= len(html)) token = html(at + len(MARK):at + len(MARK) + 42)
   end function csrf_in
 
+  ! ---- Trabajos en segundo plano ----
+
+  subroutine test_jobs()
+    type(server_t) :: server, without
+    character(len=:), allocatable :: url, children, pid
+    type(reply_t) :: reply
+    integer :: job_worker
+
+    if (len(database_url) == 0) then
+      call check('los trabajos necesitan DATABASE_URL', .false.)
+      return
+    end if
+    url = isolated_database('tf_e2e_trabajos')
+    server = start_server(binary, 'DATABASE_URL='//url//NL//'WORKERS=1'//NL//'JOB_POLL_MS=100'//NL//'JOB_BACKOFF_S=1')
+    call check('con trabajos registrados hay un proceso de trabajos aparte', wait_children(server%pid, 2, 5000), &
+               children_of(server%pid))
+    call connect_to(url)
+
+    call run_sql('INSERT INTO tf_jobs (kind, payload) VALUES (''greetings.record'', ''{"name": "Ana"}'')')
+    call check('un trabajo encolado lo ejecuta el worker de trabajos', wait_job('greetings.record', 'done', 10000))
+    call server%drain()
+    call check('y su handler corrió', contains_text(server%output, 'greeting recorded: Hola, Ana'), server%output)
+
+    call run_sql('INSERT INTO tf_jobs (kind, payload, max_attempts) VALUES (''greetings.record'', ''{"name": "  "}'', 2)')
+    call check('un handler que falla agota sus intentos y queda dead', wait_job_with('greetings.record', '"  "', 'dead', 15000))
+    call run_sql('INSERT INTO tf_jobs (kind, max_attempts) VALUES (''sin.handler'', 1)')
+    call check('un tipo sin handler queda dead', wait_job('sin.handler', 'dead', 10000))
+    call check('con el motivo', contains_text(job_error('sin.handler'), 'jobs.no_handler'), job_error('sin.handler'))
+
+    reply = request(server%port, 'GET', '/api/hello/Ana')
+    call check('mientras tanto, HTTP responde', reply%status == 200)
+
+    ! Si el proceso de trabajos muere, el maestro lo reemplaza y la cola sigue.
+    call server%drain()
+    pid = pid_of_line(server%output, 'job worker started')
+    job_worker = 0
+    if (len(pid) > 0) read (pid, *) job_worker
+    call check('se identifica al worker de trabajos', job_worker > 0, server%output)
+    if (job_worker > 0) then
+      call signal_process(job_worker, SIGNAL_KILL)
+      call run_sql('INSERT INTO tf_jobs (kind, payload) VALUES (''greetings.record'', ''{"name": "Luz"}'')')
+      call check('lo reemplaza y el trabajo se ejecuta', wait_job_with('greetings.record', 'Luz', 'done', 15000))
+    end if
+    call server%stop()
+    call server%drain()
+    call check('al terminar, el worker de trabajos cierra ordenadamente', contains_text(server%output, 'job worker stopped'), &
+               server%output)
+    call db_disconnect()
+
+    ! Sin trabajos que ejecutar (JOB_WORKERS=0) no se lanza ninguno, aunque haya base de datos.
+    without = start_server(binary, 'DATABASE_URL='//url//NL//'WORKERS=1'//NL//'JOB_WORKERS=0')
+    call check('JOB_WORKERS=0 no lanza worker de trabajos', wait_children(without%pid, 1, 5000))
+    call sleep_ms(800)
+    children = children_of(without%pid)
+    call check('y sigue siendo uno solo', word_count(children) == 1, children)
+    call without%stop()
+  end subroutine test_jobs
+
+  subroutine run_sql(sql)
+    character(len=*), intent(in) :: sql
+    type(error_t), allocatable :: error
+
+    call db_execute(sql, error=error)
+    if (allocated(error)) error stop 'e2e: '//error%message
+  end subroutine run_sql
+
+  !> Conecta este proceso a la base aislada para encolar y mirar la cola.
+  subroutine connect_to(url)
+    character(len=*), intent(in) :: url
+    type(app_t) :: scratch
+    type(config_t) :: config
+    type(error_t), allocatable :: error
+
+    call load_config(config, error)
+    config%database_url = url
+    config%database_migrate = .false.
+    call use_database(scratch, config, error)
+    if (allocated(error)) error stop 'e2e: no se pudo conectar a '//url
+  end subroutine connect_to
+
+  logical function wait_job(kind, status, limit_ms)
+    character(len=*), intent(in) :: kind, status
+    integer, intent(in) :: limit_ms
+    integer(int64) :: deadline
+
+    deadline = now_ms() + limit_ms
+    wait_job = .false.
+    do
+      if (job_state(kind) == status) then
+        wait_job = .true.
+        return
+      end if
+      if (now_ms() > deadline) return
+      call sleep_ms(100)
+    end do
+  end function wait_job
+
+  !> Como wait_job, pero para el trabajo cuyo payload menciona `needle`.
+  logical function wait_job_with(kind, needle, status, limit_ms)
+    character(len=*), intent(in) :: kind, needle, status
+    integer, intent(in) :: limit_ms
+    type(result_t) :: result
+    type(error_t), allocatable :: error
+    integer(int64) :: deadline
+
+    deadline = now_ms() + limit_ms
+    wait_job_with = .false.
+    do
+      call db_query('SELECT status FROM tf_jobs WHERE kind = '''//kind//''' AND payload::text LIKE ''%'//needle//'%''', &
+                    result=result, error=error)
+      if (.not. allocated(error)) then
+        if (result%rows() > 0) then
+          if (result%as_text(1, 'status') == status) then
+            wait_job_with = .true.
+            return
+          end if
+        end if
+      end if
+      if (now_ms() > deadline) return
+      call sleep_ms(100)
+    end do
+  end function wait_job_with
+
+  !> Estado del trabajo más antiguo de ese tipo, o ''.
+  function job_state(kind) result(status)
+    character(len=*), intent(in) :: kind
+    character(len=:), allocatable :: status
+    type(result_t) :: result
+    type(error_t), allocatable :: error
+
+    status = ''
+    call db_query('SELECT status FROM tf_jobs WHERE kind = '''//kind//''' ORDER BY id LIMIT 1', result=result, error=error)
+    if (allocated(error)) return
+    if (result%rows() == 1) status = result%as_text(1, 'status')
+  end function job_state
+
+  function job_error(kind) result(text)
+    character(len=*), intent(in) :: kind
+    character(len=:), allocatable :: text
+    type(result_t) :: result
+    type(error_t), allocatable :: error
+
+    text = ''
+    call db_query('SELECT last_error FROM tf_jobs WHERE kind = '''//kind//''' ORDER BY id LIMIT 1', result=result, error=error)
+    if (allocated(error)) return
+    if (result%rows() == 1) text = result%as_text(1, 'last_error')
+  end function job_error
+
+  !> El `pid` de la línea de log (JSON) que dice `message`.
+  function pid_of_line(output, message) result(pid)
+    character(len=*), intent(in) :: output, message
+    character(len=:), allocatable :: pid
+    integer :: at, start, finish
+
+    pid = ''
+    at = index(output, '"message":"'//message//'"')
+    if (at == 0) return
+    start = index(output(:at), '"pid":', back=.true.)
+    if (start == 0) return
+    start = start + len('"pid":')
+    finish = start + index(output(start:), ',') - 2
+    pid = output(start:finish)
+  end function pid_of_line
+
   ! ---- Peticiones ----
 
   subroutine test_requests()
@@ -405,7 +570,7 @@ contains
     integer(int64) :: deadline
 
     ! Un worker detenido con SIGSTOP equivale a uno ocupado en un handler lento.
-    single = start_server(binary, 'WORKERS=1')
+    single = start_server(binary, 'WORKERS=1'//NL//'JOB_WORKERS=0')
     if (wait_children(single%pid, 1, 5000)) then
       only = word_at(children_of(single%pid), 1)
       call signal_process(only, SIGNAL_STOP)
@@ -416,7 +581,7 @@ contains
     end if
     call single%stop()
 
-    server = start_server(binary, 'WORKERS=3')
+    server = start_server(binary, 'WORKERS=3'//NL//'JOB_WORKERS=0')
     call check('lanza los workers pedidos', wait_children(server%pid, 3, 5000), children_of(server%pid))
     first = children_of(server%pid)
     stopped = word_at(first, 1)
@@ -447,7 +612,7 @@ contains
     call check('informa la muerte del worker', contains_text(server%output, '"worker '//to_text(killed)//' exited'), &
                server%output)
 
-    orphaned = start_server(binary, 'WORKERS=2')
+    orphaned = start_server(binary, 'WORKERS=2'//NL//'JOB_WORKERS=0')
     done = wait_children(orphaned%pid, 2, 5000)
     children = children_of(orphaned%pid)
     call signal_process(orphaned%pid, SIGNAL_KILL)
