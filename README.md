@@ -479,7 +479,8 @@ completo está en `examples/hola/src/catalog`, y **cada palabra del lenguaje, en
 
 ### Servidor Connect para clientes tipados
 
-De cada `entity` que lista o muestra, `forge build` escribe también un `.proto` con su servicio (`List` y `Get`), y el servidor lo
+De cada `entity`, `forge build` escribe también un `.proto` con su servicio (`List`, `Get`, `Create`, `Update` y `Delete`, según las
+operaciones que la entidad declare), y el servidor lo
 sirve con [Connect](https://connectrpc.com/docs/protocol) unario sobre HTTP/1.1, en protobuf binario o en proto3-JSON. Un cliente
 generado con `buf`, connect-es o connect-go lo habla tal cual; no hay `protoc` ni plugin en el servidor.
 
@@ -507,9 +508,20 @@ curl -s https://app.example.com/hola.v1.ProductosService/Get \
   necesita CSRF. Un navegador con la cookie de sesión debe además enviar `X-CSRF-Token`, como en cualquier `POST`.
 - **Números de campo estables.** La fila usa los del snapshot; los filtros de `List` se numeran `3 + el número de campo de su
   columna`, así que agregar un filtro no renumera los demás.
-- **Lo que no hay todavía:** `Create`, `Update` y `Delete`. Una actualización parcial pide una máscara de campos (protobuf no
-  distingue "no enviado" de "cero" sin ella), y eso merece su propio diseño. Las escrituras siguen siendo REST. gRPC queda fuera:
-  exige HTTP/2.
+- **Escrituras.** `Create` y `Update` reciben los campos que el cliente puede escribir (los mismos que el REST), todos con
+  presencia explícita (`optional`): en protobuf solo así se distingue "no enviado" de "cero". El mensaje se traduce a un cuerpo
+  JSON del REST y entra por el mismo `read_row`, `insert_row` y `change_row`, así que la validación (largos, `NOT NULL`, reglas,
+  ganchos, auditoría) es una sola. En `Update` lo que llega se cambia; para dejar un campo en `NULL`, su nombre va en
+  `clear_fields` (en JSON, un `null` hace lo mismo). `Delete` recibe la clave y responde un mensaje vacío.
+- **Diferencias con el REST.** Un campo que el servidor no conoce, o que la entidad no deja escribir, se ignora (así lo pide
+  protobuf para ser compatible hacia adelante); el REST lo rechaza. Un texto con un byte nulo se rechaza: PostgreSQL no lo admite.
+  Un `Timestamp` binario se convierte a ISO 8601 en UTC; un JSON lo recibe como texto. gRPC queda fuera: exige HTTP/2.
+
+```sh
+curl -s https://app.example.com/hola.v1.ProductosService/Update \
+  -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' \
+  -d '{"id": "7", "stock": 12, "clear_fields": ["descripcion"]}'
+```
 
 ### Consultas con lambdas (`.f90f`)
 

@@ -53,10 +53,67 @@ message ListGadgetsResponse {
   bool has_more = 4;
 }
 
+// Crea una fila. Solo los campos que el cliente puede escribir, con presencia explícita:
+// un campo que no llega es "no enviado", no "cero".
+message CreateGadgetsRequest {
+  optional string name = 2;
+  optional int32 init = 3;
+  optional string column = 4;
+  optional double peso = 5;
+  optional double alto = 6;
+  optional int32 nivel = 7;
+  optional string fecha = 8;
+  optional google.protobuf.Timestamp hecho_en = 9;
+  optional bool activo = 10;
+  optional int64 grande = 11;
+  optional string precio = 12;
+  optional string a = 16;
+  optional string b = 17;
+  optional string c = 18;
+  optional string d = 19;
+  optional string e = 20;
+}
+
+// Cambia los campos que llegan. `clear_fields` nombra los que se dejan en NULL
+// (en JSON, un null hace lo mismo).
+message UpdateGadgetsRequest {
+  string id = 1;  // la clave
+  optional string name = 2;
+  optional int32 init = 3;
+  optional string column = 4;
+  optional double peso = 5;
+  optional double alto = 6;
+  optional int32 nivel = 7;
+  optional string fecha = 8;
+  optional google.protobuf.Timestamp hecho_en = 9;
+  optional bool activo = 10;
+  optional int64 grande = 11;
+  optional string precio = 12;
+  optional string a = 16;
+  optional string b = 17;
+  optional string c = 18;
+  optional string d = 19;
+  optional string e = 20;
+  repeated string clear_fields = 1000;
+}
+
+// Borra una fila por su clave.
+message DeleteGadgetsRequest {
+  string id = 1;
+}
+
+message DeleteGadgetsResponse {}
+
 // Connect unario sobre HTTP/1.1: POST /<paquete>.v1.GadgetsService/<método>, en application/proto o application/json.
 service GadgetsService {
   // acceso: público
   rpc List(ListGadgetsRequest) returns (ListGadgetsResponse);
   // acceso: permission=AUTHENTICATED
   rpc Get(GetGadgetsRequest) returns (GadgetsRow);
+  // acceso: público
+  rpc Create(CreateGadgetsRequest) returns (GadgetsRow);
+  // acceso: público
+  rpc Update(UpdateGadgetsRequest) returns (GadgetsRow);
+  // acceso: permission='gadgets.borrar'
+  rpc Delete(DeleteGadgetsRequest) returns (DeleteGadgetsResponse);
 }

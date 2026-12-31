@@ -28,10 +28,27 @@ message ListPiezasResponse {
   bool has_more = 4;
 }
 
+// Crea una fila. Solo los campos que el cliente puede escribir, con presencia explícita:
+// un campo que no llega es "no enviado", no "cero".
+message CreatePiezasRequest {
+  optional string gadget_id = 2;
+}
+
+// Borra una fila por su clave.
+message DeletePiezasRequest {
+  int32 id = 1;
+}
+
+message DeletePiezasResponse {}
+
 // Connect unario sobre HTTP/1.1: POST /<paquete>.v1.PiezasService/<método>, en application/proto o application/json.
 service PiezasService {
   // acceso: público
   rpc List(ListPiezasRequest) returns (ListPiezasResponse);
   // acceso: público
   rpc Get(GetPiezasRequest) returns (PiezasRow);
+  // acceso: público
+  rpc Create(CreatePiezasRequest) returns (PiezasRow);
+  // acceso: público
+  rpc Delete(DeletePiezasRequest) returns (DeletePiezasResponse);
 }

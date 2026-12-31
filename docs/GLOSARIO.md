@@ -1251,7 +1251,7 @@ De `entity productos` en `productos.f90f` sale `productos.f90`, con el módulo `
 | `productos_t` | Tipo de la tabla, con sus columnas |
 | `productos_row_t` | Tipo de una fila |
 | `productos_validate`, `productos_before_create`... | Interfaces de los ganchos declarados |
-| `connect_list`, `connect_get` | Los handlers Connect (`List` y `Get`), que reutilizan `fetch_rows` y `find_row`; no se llaman a mano |
+| `connect_list`, `connect_get`, `connect_create`, `connect_update`, `connect_delete` | Los handlers Connect, que reutilizan las mismas rutinas del REST (`fetch_rows`, `find_row`, `read_row`, `insert_row`, `change_row`, `remove_row`); no se llaman a mano |
 | `row_proto`, `row_connect_json` | La fila en protobuf binario y en proto3-JSON |
 
 Una columna llamada `init` o `column` lleva un guion bajo en Fortran (`row%init_`), porque `table_t` ya usa esos nombres. En
@@ -1263,9 +1263,11 @@ la API expone (las `hidden` no salen), para que un cliente genere su código con
 del snapshot, así que cambiar la tabla no rompe a los clientes ya compilados: una columna borrada queda `reserved`. El
 paquete es el `name` del `fpm.toml` más cercano, con `.v1`. `forge build --check` lo comprueba como al resto de lo generado.
 
-Si la entidad lista o muestra, el `.proto` trae además `Get<Tabla>Request`, `List<Tabla>Request`, `List<Tabla>Response` y el servicio
-`<Tabla>Service` con `rpc List` y `rpc Get`, y el módulo generado los sirve como Connect en `POST /<paquete>.v1.<Tabla>Service/<método>`,
-con el permiso de `list` y de `show`. Ver [Servidor Connect](../README.md#servidor-connect-para-clientes-tipados).
+Según las operaciones que la entidad declare, el `.proto` trae además los mensajes de petición y de respuesta y el servicio
+`<Tabla>Service` con `rpc List`, `Get`, `Create`, `Update` y `Delete`, y el módulo generado los sirve como Connect en
+`POST /<paquete>.v1.<Tabla>Service/<método>`, con el permiso de la operación correspondiente. Los campos de `Create` y `Update` son
+los que la entidad deja escribir, con presencia explícita; `Update` agrega `repeated string clear_fields = 1000` para dejar campos
+en NULL. Ver [Servidor Connect](../README.md#servidor-connect-para-clientes-tipados).
 ## La API que resulta
 
 `list` responde:

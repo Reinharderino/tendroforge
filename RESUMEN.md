@@ -18,7 +18,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | 2. PostgreSQL: consultas parametrizadas, transacciones, migraciones, varios procesos | Hecha |
 | 3. Sistema base: usuarios, roles, permisos, sesiones, CSRF, OAuth | Hecha |
 | 4. Administración del sistema base (usuarios, roles, permisos, vencimientos, auditoría, clientes de API, OIDC) | Hecha: catálogo, vencimientos, auditoría, clientes de API, proveedores OIDC en la base, documentación de la API (`/_tf/api`) y panel `/admin` |
-| 5. Generador desde la base | En curso. Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), handlers, JSON, base de datos y contratos en `.f90f`, y glosario. Hecho también: `forge new app`, `forge dev`, `host_t`, `modules` y un `.proto` por `entity` con números de campo estables. Hecho también: el servidor Connect de lectura (`List` y `Get`, binario y proto3-JSON). Falta: `Create`, `Update` y `Delete` por Connect |
+| 5. Generador desde la base | En curso. Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), handlers, JSON, base de datos y contratos en `.f90f`, y glosario. Hecho también: `forge new app`, `forge dev`, `host_t`, `modules` y un `.proto` por `entity` con números de campo estables. Hecho también: el servidor Connect (`List`, `Get`, `Create`, `Update` y `Delete`, binario y proto3-JSON) |
 
 ## Qué funciona hoy
 
@@ -102,7 +102,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Fuzz | Entradas generadas y mutadas contra JSON, percent-encoding, formularios, cookies, base64url y el transpilador; corta y fija en `check.sh`, larga con ASAN/UBSAN (`scripts/fuzz.sh`, workflow nocturno). NaN e infinito: la entrada los rechaza, la salida escribe `null` |
 | Wiki | Se edita en `docs/wiki` y `.github/workflows/wiki.yml` la publica en GitHub al subir a `main`; las pruebas traducen sus ejemplos |
 | Generación | `.f90f` = Fortran con extensiones, transpilado al compilar; lo generado no se edita y se extiende con submódulos |
-| Protobuf | `forge build` escribe un `.proto` por `entity` desde el snapshot, con números de campo estables guardados en él (`field N`, y `reserved` para lo borrado); el servidor los sirve como Connect unario sobre HTTP/1.1 (binario y proto3-JSON), solo lectura |
+| Protobuf | `forge build` escribe un `.proto` por `entity` desde el snapshot, con números de campo estables guardados en él (`field N`, y `reserved` para lo borrado); el servidor los sirve como Connect unario sobre HTTP/1.1 (binario y proto3-JSON), con las escrituras traducidas a un cuerpo REST para compartir validación, ganchos y auditoría |
 | Lenguaje | Todo Fortran: framework, `forge` y pruebas. Solo C de frontera en shims mínimos; sin JS ni Python |
 | Documentación de la API | Generada por el framework (`/_tf/api`), sin OpenAPI ni herramientas externas |
 | Licencia | MIT; las fuentes de `assets/`, OFL |

@@ -29,10 +29,37 @@ message ListCategoriasResponse {
   bool has_more = 4;
 }
 
+// Crea una fila. Solo los campos que el cliente puede escribir, con presencia explícita:
+// un campo que no llega es "no enviado", no "cero".
+message CreateCategoriasRequest {
+  optional string nombre = 2;
+}
+
+// Cambia los campos que llegan. `clear_fields` nombra los que se dejan en NULL
+// (en JSON, un null hace lo mismo).
+message UpdateCategoriasRequest {
+  int64 id = 1;  // la clave
+  optional string nombre = 2;
+  repeated string clear_fields = 1000;
+}
+
+// Borra una fila por su clave.
+message DeleteCategoriasRequest {
+  int64 id = 1;
+}
+
+message DeleteCategoriasResponse {}
+
 // Connect unario sobre HTTP/1.1: POST /<paquete>.v1.CategoriasService/<método>, en application/proto o application/json.
 service CategoriasService {
   // acceso: permission='catalogo.ver'
   rpc List(ListCategoriasRequest) returns (ListCategoriasResponse);
   // acceso: permission='catalogo.ver'
   rpc Get(GetCategoriasRequest) returns (CategoriasRow);
+  // acceso: permission='catalogo.editar'
+  rpc Create(CreateCategoriasRequest) returns (CategoriasRow);
+  // acceso: permission='catalogo.editar'
+  rpc Update(UpdateCategoriasRequest) returns (CategoriasRow);
+  // acceso: permission='catalogo.editar'
+  rpc Delete(DeleteCategoriasRequest) returns (DeleteCategoriasResponse);
 }

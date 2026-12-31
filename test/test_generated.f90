@@ -29,6 +29,7 @@ program test_generated
   call test_page_forms()
   call test_page_layout()
   call test_connect()
+  call test_connect_writes()
   call finish()
 
 contains
@@ -379,14 +380,15 @@ contains
   ! ---- Connect: lo mismo que el REST, con otro códec ----
 
   !> POST a un método Connect de gadgets, en el formato `media`. Con `permissions` la petición lleva sesión.
-  subroutine rpc(method, media, body, response, permissions)
+  subroutine rpc(method, media, body, response, permissions, header)
     character(len=*), intent(in) :: method, media, body
     type(response_t), intent(out) :: response
-    character(len=*), intent(in), optional :: permissions
+    character(len=*), intent(in), optional :: permissions, header
     type(request_t) :: request
 
     request = new_request('POST', '/tendroforge.v1.GadgetsService/'//method, body)
     call request%add_header('Content-Type', media)
+    if (present(header)) call request%add_header(header(:index(header, '=') - 1), header(index(header, '=') + 1:))
     request%id = 'prueba'
     if (present(permissions)) then
       request%user_id = user
@@ -499,9 +501,186 @@ contains
                index(response%headers%get('Accept-Post'), 'application/proto') > 0)
     call send('GET', '/tendroforge.v1.GadgetsService/List', response)
     call check('un GET no es una llamada Connect: 405', response%status == 405)
-    call rpc('Create', 'application/json', '{}', response)
+    call rpc('Archive', 'application/json', '{}', response)
     call check('lo que no se ofrece, no existe', response%status == 404 .or. response%status == 405)
   end subroutine test_connect
+
+  ! ---- Connect: las escrituras ----
+
+  subroutine test_connect_writes()
+    type(response_t) :: response
+    type(json_t) :: json
+    type(error_t), allocatable :: error
+    type(pb_writer_t) :: message, stamp
+    type(result_t) :: result
+    character(len=:), allocatable :: id, other, text
+    character(len=*), parameter :: ALLOWED = ' gadgets.borrar '
+
+    call db_execute('delete from piezas', error=error)
+    call db_execute('delete from gadgets', error=error)
+
+    ! -- Create en JSON: pasa por el mismo read_row, insert_row y ganchos que el REST
+    call rpc('Create', 'application/json', '{"name":"nuevo","init":3,"peso":0.5,"grande":"9007199254740993",'// &
+             '"hecho_en":"2026-12-30T13:09:00Z","activo":true}', response)
+    call check('Create JSON | '//response%body, response%status == 200 .and. response%content_type == 'application/json')
+    call json_parse(response%body, json, error)
+    call json%get_text('/id', id, error)
+    call check('Create devuelve la fila con su clave', .not. allocated(error) .and. len(id) == 36)
+    call check('un int64 como texto, un entero y un booleano', index(response%body, '"grande":"9007199254740993"') > 0 .and. &
+               index(response%body, '"init":3') > 0 .and. index(response%body, '"activo":true') > 0)
+    call check('before_create asignó lo suyo (revision = 1)', index(response%body, '"revision":1') > 0)
+    call expect('el REST ve lo que creó Connect', 'GET', '/gadgets/'//id, 200, permissions=' ', fragment='"name":"nuevo"')
+    call expect('con el mismo timestamp', 'GET', '/gadgets/'//id, 200, permissions=' ', fragment='"hecho_en":"2026-12-30T13:09:00')
+    call db_query("select count(*) as n from tf_audit_log where action = 'gadgets.creado' and target_id = '"//id//"'", &
+                  result=result, error=error)
+    call check('Create audita, como el REST', .not. allocated(error) .and. result%as_int(1, 'n') == 1)
+
+    call rpc('Create', 'application/json', '{"name":"con cabecera"}', response, header='x-nivel=alto')
+    call check('un gancho lee las cabeceras de la llamada Connect | '//response%body, response%status == 200 .and. &
+               index(response%body, '"nivel":9') > 0)
+    call rpc('Create', 'application/json', '{"name":"x","revision":7,"otro":1}', response)
+    call check('un campo de solo lectura o desconocido se ignora, como en protobuf | '//response%body, &
+               response%status == 200 .and. index(response%body, '"revision":1') > 0)
+
+    ! -- Create: lo que se rechaza
+    call rpc('Create', 'application/json', '{"init":1}', response)
+    call check('falta un obligatorio: 400 invalid_argument | '//response%body, response%status == 400 .and. &
+               index(response%body, 'invalid_argument') > 0 .and. index(response%body, 'name') > 0)
+    call rpc('Create', 'application/json', '{"name":null}', response)
+    call check('null en un obligatorio', response%status == 400)
+    call rpc('Create', 'application/json', '{"name":"x","init":"abc"}', response)
+    call check('un entero que no lo es', response%status == 400 .and. index(response%body, 'init') > 0)
+    call rpc('Create', 'application/json', '{"name":"x","column":"abcd"}', response)
+    call check('demasiado largo', response%status == 400 .and. index(response%body, '3') > 0)
+    call rpc('Create', 'application/json', '{"name":"prohibido"}', response)
+    call check('la regla propia | '//response%body, response%status == 400 .and. index(response%body, 'no se permite') > 0)
+    call rpc('Create', 'application/json', '{"name":"x","fecha":"2026-02-31"}', response)
+    call check('una fecha imposible', response%status == 400)
+    call rpc('Create', 'application/json', '{"name":"x","nivel":70000}', response)
+    call check('fuera de rango en la base', response%status == 400)
+    call rpc('Create', 'application/json', '{"name":', response)
+    call check('JSON roto', response%status == 400)
+
+    ! -- Update
+    call rpc('Update', 'application/json', '{"id":"'//id//'","init":6}', response)
+    call check('Update cambia solo lo enviado | '//response%body, response%status == 200 .and. &
+               index(response%body, '"init":6') > 0 .and. index(response%body, '"name":"nuevo"') > 0)
+    call check('before_update cuenta revisiones', index(response%body, '"revision":2') > 0)
+    call rpc('Update', 'application/json', '{"id":"'//id//'","clear_fields":["init","peso"]}', response)
+    call check('clear_fields deja los campos en NULL | '//response%body, response%status == 200 .and. &
+               index(response%body, '"init"') == 0 .and. index(response%body, '"peso"') == 0 .and. &
+               index(response%body, '"name":"nuevo"') > 0)
+    call rpc('Update', 'application/json', '{"id":"'//id//'","init":4,"alto":null}', response)
+    call check('un null también', response%status == 200 .and. index(response%body, '"init":4') > 0)
+    call rpc('Update', 'application/json', '{"id":"'//id//'","name":null}', response)
+    call check('null en un obligatorio', response%status == 400)
+    call rpc('Update', 'application/json', '{"id":"'//id//'","clear_fields":["name"]}', response)
+    call check('clear_fields de un obligatorio', response%status == 400)
+    call rpc('Update', 'application/json', '{"id":"'//id//'","name":"prohibido"}', response)
+    call check('la regla ve la fila completa', response%status == 400 .and. index(response%body, 'no se permite') > 0)
+    call rpc('Update', 'application/json', '{"id":"'//id//'","init":1}', response, header='x-bloquear=si')
+    call check('un gancho puede prohibir: 403 permission_denied | '//response%body, response%status == 403 .and. &
+               index(response%body, 'permission_denied') > 0)
+    call expect('lo rechazado no se guardó', 'GET', '/gadgets/'//id, 200, permissions=' ', fragment='"name":"nuevo"')
+    call rpc('Update', 'application/json', '{"init":1}', response)
+    call check('sin clave: 404', response%status == 404)
+    call rpc('Update', 'application/json', '{"id":"00000000-0000-0000-0000-000000000000","init":1}', response)
+    call check('una clave que no existe: 404 not_found', response%status == 404 .and. index(response%body, 'not_found') > 0)
+    call rpc('Update', 'application/json', '{"id":"1","init":1}', response)
+    call check('una clave mal formada: 404', response%status == 404)
+
+    ! -- Binario
+    message = pb_writer_t()
+    call message%string(2, 'binario')
+    call message%int32(3, 11)
+    call message%double(5, 0.25_real64)
+    call message%bool(10, .true.)
+    call message%int64(11, 9007199254740993_int64)
+    call message%string(12, '10.50')
+    call stamp%int64(1, 1798636140_int64)
+    call message%message(9, stamp%contents())
+    call rpc('Create', 'application/proto', message%contents(), response)
+    call check('Create binario responde en application/proto', response%status == 200 .and. &
+               response%content_type == 'application/proto')
+    text = bytes_string(response%body, 2)
+    call check_text('el nombre vuelve en la fila binaria', text, 'binario')
+    other = bytes_string(response%body, 1)
+    call expect('el REST ve el alta binaria, con el timestamp', 'GET', '/gadgets/'//other, 200, permissions=' ', &
+                fragment='"hecho_en":"2026-12-30T13:09:00')
+    call expect('y el bigint completo', 'GET', '/gadgets/'//other, 200, permissions=' ', fragment='"grande":9007199254740993')
+    call expect('y el decimal exacto', 'GET', '/gadgets/'//other, 200, permissions=' ', fragment='"precio":"10.50"')
+
+    message = pb_writer_t()
+    call message%string(1, other)
+    call message%string(1000, 'peso')
+    call message%string(1000, 'grande')
+    call message%int32(3, 99)
+    call rpc('Update', 'application/proto', message%contents(), response)
+    call check('Update binario | '//response%body, response%status == 200)
+    call expect('lo enviado se cambió', 'GET', '/gadgets/'//other, 200, permissions=' ', fragment='"init":99')
+    call expect('lo de clear_fields quedó en NULL', 'GET', '/gadgets/'//other, 200, permissions=' ', fragment='"peso":null')
+    call expect('también el bigint', 'GET', '/gadgets/'//other, 200, permissions=' ', fragment='"grande":null')
+    message = pb_writer_t()
+    call message%string(1, other)
+    call message%string(1000, 'inexistente')
+    call rpc('Update', 'application/proto', message%contents(), response)
+    call check('clear_fields con un campo que no existe: 400', response%status == 400)
+    message = pb_writer_t()
+    call message%string(2, 'x')
+    call message%string(1000, 'peso')
+    call rpc('Create', 'application/proto', message%contents(), response)
+    call check('Create no tiene clear_fields: un campo 1000 se ignora como cualquier desconocido', response%status == 200)
+
+    ! -- Delete
+    call rpc('Delete', 'application/json', '{"id":"'//id//'"}', response)
+    call check('Delete sin sesión: 401', response%status == 401)
+    call rpc('Delete', 'application/json', '{"id":"'//id//'"}', response, permissions=' otro ')
+    call check('Delete con sesión pero sin el permiso: 403', response%status == 403)
+    call rpc('Delete', 'application/json', '{"id":"'//id//'"}', response, permissions=ALLOWED)
+    call check('Delete JSON responde {} | '//response%body, response%status == 200 .and. response%body == '{}')
+    call expect('y la fila ya no está', 'GET', '/gadgets/'//id, 404, permissions=' ')
+    call rpc('Delete', 'application/json', '{"id":"'//id//'"}', response, permissions=ALLOWED)
+    call check('borrar de nuevo: 404 not_found', response%status == 404 .and. index(response%body, 'not_found') > 0)
+    message = pb_writer_t()
+    call message%string(1, other)
+    call rpc('Delete', 'application/proto', message%contents(), response, permissions=ALLOWED)
+    call check('Delete binario responde un mensaje vacío', response%status == 200 .and. &
+               response%content_type == 'application/proto' .and. len(response%body) == 0)
+    call rpc('Create', 'application/json', '{"name":"intocable"}', response)
+    call json_parse(response%body, json, error)
+    call json%get_text('/id', other, error)
+    call rpc('Delete', 'application/json', '{"id":"'//other//'"}', response, permissions=ALLOWED)
+    call check('before_delete protege (ve el método DELETE) | '//response%body, response%status == 400 .and. &
+               index(response%body, 'No se puede borrar') > 0)
+    call db_query("select count(*) as n from tf_audit_log where action = 'gadgets.borrado' and target_id = '"//id//"'", &
+                  result=result, error=error)
+    call check('Delete audita una sola vez', .not. allocated(error) .and. result%as_int(1, 'n') == 1)
+  end subroutine test_connect_writes
+
+  !> El texto del campo `number` de un mensaje binario (un campo de longitud variable); '' si no está.
+  function bytes_string(bytes, number) result(text)
+    character(len=*), intent(in) :: bytes
+    integer, intent(in) :: number
+    character(len=:), allocatable :: text
+    type(pb_reader_t) :: reader
+    character(len=:), allocatable :: item
+    integer :: field, wire
+    logical :: ok
+
+    text = ''
+    call reader%init(bytes)
+    do
+      call reader%next(field, wire, ok)
+      if (.not. ok) return
+      if (field == number .and. wire == 2) then
+        call reader%read_bytes(item, ok)
+        if (ok) text = item
+        return
+      end if
+      call reader%skip(wire, ok)
+      if (.not. ok) return
+    end do
+  end function bytes_string
 
   subroutine check_connect_order(body, expected, status)
     character(len=*), intent(in) :: body, expected

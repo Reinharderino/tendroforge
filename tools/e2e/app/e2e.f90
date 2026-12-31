@@ -416,7 +416,7 @@ contains
     type(reply_t) :: reply
     type(pb_writer_t) :: message
     type(error_t), allocatable :: error
-    character(len=:), allocatable :: url, cookie, csrf, client_id, secret, token, session, bearer, first, standard
+    character(len=:), allocatable :: url, cookie, csrf, client_id, secret, token, session, bearer, first, standard, created_id
     integer(int64) :: user_id, client_record, key
     integer :: items, i
 
@@ -432,6 +432,7 @@ contains
     call create_user('conectada@example.com', PASSWORD, user_id, error)
     call define_role('lector', error)
     call grant_permission('lector', 'catalogo.ver', error)
+    call grant_permission('lector', 'catalogo.editar', error)
     call assign_role(user_id, 'lector', error)
 
     reply = request(server%port, 'POST', '/api/session', '{"email": "conectada@example.com", "password": "'//PASSWORD//'"}', &
@@ -490,6 +491,33 @@ contains
     bearer = 'Authorization: Bearer '//token
     reply = request(server%port, 'POST', PATH//'List', '{"limit": 1}', JSON_TYPE//NL//bearer)
     call check('Connect con Bearer: 200 sin token CSRF', reply%status == 200 .and. contains_text(reply%body, '"items"'), reply%body)
+
+    ! -- Escrituras por el cable: JSON y binario, con la clave de la fila creada
+    reply = request(server%port, 'POST', PATH//'Create', '{"nombre": "Ñoño"}', JSON_TYPE//NL//bearer)
+    call check('Connect Create JSON: 200 con la fila y su id como texto | '//reply%body, reply%status == 200 .and. &
+               json_text(reply%body, '/nombre') == 'Ñoño' .and. len(json_text(reply%body, '/id')) > 0)
+    created_id = json_text(reply%body, '/id')
+    message = pb_writer_t()
+    call message%string(2, 'Binaria ñ')
+    reply = request(server%port, 'POST', PATH//'Create', message%contents(), 'Content-Type: application/proto'//NL//bearer)
+    call check('Connect Create binario: 200 en application/proto', reply%status == 200 .and. &
+               header_of(reply, 'Content-Type') == 'application/proto' .and. contains_text(reply%body, 'Binaria ñ'))
+    reply = request(server%port, 'POST', PATH//'Create', '{"nombre": "'//repeat('x', 61)//'"}', JSON_TYPE//NL//bearer)
+    call check('Connect Create: un nombre de más de 60 caracteres es 400 invalid_argument', reply%status == 400 .and. &
+               json_text(reply%body, '/code') == 'invalid_argument')
+    reply = request(server%port, 'POST', PATH//'Update', '{"id": "'//created_id//'", "nombre": "Cambiada"}', JSON_TYPE//NL//bearer)
+    call check('Connect Update JSON | '//reply%body, reply%status == 200 .and. json_text(reply%body, '/nombre') == 'Cambiada')
+    reply = request(server%port, 'POST', PATH//'Update', '{"id": "'//created_id//'", "nombre": null}', JSON_TYPE//NL//bearer)
+    call check('Connect Update: null en un obligatorio es 400', reply%status == 400)
+    reply = request(server%port, 'POST', PATH//'Create', '{"nombre": "Con cookie"}', JSON_TYPE//NL//session)
+    call check('Connect Create con cookie y token CSRF: 200', reply%status == 200 .and. &
+               json_text(reply%body, '/nombre') == 'Con cookie')
+    reply = request(server%port, 'POST', PATH//'Create', '{"nombre": "Sin token"}', JSON_TYPE//NL//'Cookie: '//cookie)
+    call check('Connect Create con cookie pero sin token CSRF: 403, nada se guardó', reply%status == 403)
+    reply = request(server%port, 'POST', PATH//'Delete', '{"id": "'//created_id//'"}', JSON_TYPE//NL//bearer)
+    call check('Connect Delete JSON: {}', reply%status == 200 .and. reply%body == '{}', reply%body)
+    reply = request(server%port, 'POST', PATH//'Delete', '{"id": "'//created_id//'"}', JSON_TYPE//NL//bearer)
+    call check('Connect Delete de nuevo: 404 not_found', reply%status == 404 .and. json_text(reply%body, '/code') == 'not_found')
 
     ! -- Errores por el cable
     reply = request(server%port, 'POST', PATH//'Get', '{"id": "9999999"}', JSON_TYPE//NL//bearer)

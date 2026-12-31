@@ -13,7 +13,7 @@ module gadgets_entity
       json_t, read_field, read_object, set_value, db_insert, db_update, db_delete, db_begin, &
       db_commit, db_rollback, audit
   use tendroforge, only: connect_decode, connect_fail, connect_add, pb_writer_t, CONTENT_JSON, &
-      CONTENT_PROTO, pair_list_t, to_text
+      CONTENT_PROTO, pair_list_t, to_text, connect_rest_body, connect_inner_request
   implicit none
   private
   public :: gadgets, gadgets_t, gadgets_row_t, init_gadgets, register_gadgets
@@ -146,6 +146,12 @@ contains
         summary='Connect: lista gadgets.')
     call app%post('/tendroforge.v1.GadgetsService/Get', connect_get, permission=AUTHENTICATED, &
         summary='Connect: muestra una fila de gadgets.')
+    call app%post('/tendroforge.v1.GadgetsService/Create', connect_create, &
+        summary='Connect: crea una fila de gadgets.')
+    call app%post('/tendroforge.v1.GadgetsService/Update', connect_update, &
+        summary='Connect: cambia una fila de gadgets.')
+    call app%post('/tendroforge.v1.GadgetsService/Delete', connect_delete, &
+        permission='gadgets.borrar', summary='Connect: borra una fila de gadgets.')
   end subroutine register_gadgets
 
   subroutine list_rows(request, response)
@@ -829,14 +835,14 @@ contains
     json = '{'//json//'}'
   end function row_json
 
-  !> Connect `List`: el mismo `fetch_rows` del REST, con los filtros que llegan en el mensaje.
+  !> Connect `List`: el mismo `fetch_rows` del REST, con los filtros del mensaje.
   subroutine connect_list(request, response)
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response
     character(len=6), parameter :: field_names(8) = [character(len=6) :: 'limit', 'offset', 'q', &
         'name', 'init', 'peso', 'activo', 'grande']
     integer, parameter :: field_numbers(8) = [1, 2, 3, 5, 6, 8, 13, 14]
-    character(len=6), parameter :: field_kinds(8) = [character(len=6) :: 'int32', 'int32', &
+    character(len=9), parameter :: field_kinds(8) = [character(len=9) :: 'int32', 'int32', &
         'string', 'string', 'int32', 'double', 'bool', 'int64']
     type(request_t) :: inner
     type(pair_list_t) :: values
@@ -882,13 +888,13 @@ contains
     end if
   end subroutine connect_list
 
-  !> Connect `Get`: el mismo `find_row` del REST. La clave llega en el mensaje, no en la URL.
+  !> Connect `Get`: el mismo `find_row` del REST. La clave llega en el mensaje.
   subroutine connect_get(request, response)
     type(request_t), intent(in) :: request
     type(response_t), intent(inout) :: response
     character(len=2), parameter :: field_names(1) = [character(len=2) :: 'id']
     integer, parameter :: field_numbers(1) = [1]
-    character(len=6), parameter :: field_kinds(1) = [character(len=6) :: 'string']
+    character(len=9), parameter :: field_kinds(1) = [character(len=9) :: 'string']
     type(request_t) :: inner
     type(pair_list_t) :: values
     type(error_t), allocatable :: error
@@ -907,12 +913,128 @@ contains
       call connect_fail(request, response, error)
       return
     end if
+    call connect_reply(response, binary, row)
+  end subroutine connect_get
+
+  !> Connect `Create`: el mensaje entra por el mismo `read_row` e `insert_row` del REST.
+  subroutine connect_create(incoming, response)
+    type(request_t), intent(in) :: incoming
+    type(response_t), intent(inout) :: response
+    character(len=8), parameter :: field_names(16) = [character(len=8) :: 'name', 'init', 'column', &
+        'peso', 'alto', 'nivel', 'fecha', 'hecho_en', 'activo', 'grande', 'precio', 'a', 'b', 'c', &
+        'd', 'e']
+    integer, parameter :: field_numbers(16) = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, &
+        20]
+    character(len=9), parameter :: field_kinds(16) = [character(len=9) :: 'string', 'int32', &
+        'string', 'double', 'double', 'int32', 'string', 'timestamp', 'bool', 'int64', 'string', &
+        'string', 'string', 'string', 'string', 'string']
+    type(request_t) :: request
+    type(error_t), allocatable :: error
+    type(json_t) :: body
+    type(gadgets_row_t) :: row
+    logical :: seen(16), binary
+    character(len=:), allocatable :: id, rest
+
+    call connect_rest_body(incoming, field_names, field_numbers, field_kinds, rest, binary, error)
+    if (.not. allocated(error)) then
+      request = connect_inner_request(incoming, 'POST', rest)
+      call read_object(request, &
+          'name init column peso alto nivel fecha hecho_en activo grande precio a b c d e', body, &
+          error)
+    end if
+    if (.not. allocated(error)) call read_row(body, row, seen, .true., error)
+    if (.not. allocated(error)) call insert_row(request, row, seen, id, error)
+    if (allocated(error)) then
+      call connect_fail(incoming, response, error)
+      return
+    end if
+    call connect_reply(response, binary, row)
+  end subroutine connect_create
+
+  !> Connect `Update`: lo que llega se cambia; `clear_fields` (o un null) deja un campo en NULL.
+  subroutine connect_update(incoming, response)
+    type(request_t), intent(in) :: incoming
+    type(response_t), intent(inout) :: response
+    character(len=12), parameter :: field_names(17) = [character(len=12) :: 'name', 'init', &
+        'column', 'peso', 'alto', 'nivel', 'fecha', 'hecho_en', 'activo', 'grande', 'precio', 'a', &
+        'b', 'c', 'd', 'e', 'clear_fields']
+    integer, parameter :: field_numbers(17) = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, &
+        20, 1000]
+    character(len=9), parameter :: field_kinds(17) = [character(len=9) :: 'string', 'int32', &
+        'string', 'double', 'double', 'int32', 'string', 'timestamp', 'bool', 'int64', 'string', &
+        'string', 'string', 'string', 'string', 'string', 'strings']
+    character(len=2), parameter :: key_names(1) = [character(len=2) :: 'id']
+    integer, parameter :: key_numbers(1) = [1]
+    character(len=9), parameter :: key_kinds(1) = [character(len=9) :: 'string']
+    type(request_t) :: request
+    type(pair_list_t) :: values
+    type(error_t), allocatable :: error
+    type(json_t) :: body
+    type(gadgets_row_t) :: input, row
+    logical :: seen(16), binary
+    character(len=:), allocatable :: rest
+    character(len=:), allocatable :: key
+
+    call connect_decode(incoming, key_names, key_numbers, key_kinds, values, binary, error)
+    if (.not. allocated(error)) call connect_rest_body(incoming, field_names, field_numbers, &
+        field_kinds, rest, &
+      binary, error)
+    if (.not. allocated(error)) then
+      request = connect_inner_request(incoming, 'PATCH', rest, values%get('id'))
+      call read_key(request, key, error)
+    end if
+    if (.not. allocated(error)) call read_object(request, &
+        'name init column peso alto nivel fecha hecho_en activo grande precio a b c d e', body, &
+        error)
+    if (.not. allocated(error)) call read_row(body, input, seen, .false., error)
+    if (.not. allocated(error)) call change_row(request, key, input, seen, row, error)
+    if (allocated(error)) then
+      call connect_fail(incoming, response, error)
+      return
+    end if
+    call connect_reply(response, binary, row)
+  end subroutine connect_update
+
+  !> Connect `Delete`: la clave llega en el mensaje; la respuesta es un mensaje vacío.
+  subroutine connect_delete(incoming, response)
+    type(request_t), intent(in) :: incoming
+    type(response_t), intent(inout) :: response
+    character(len=2), parameter :: key_names(1) = [character(len=2) :: 'id']
+    integer, parameter :: key_numbers(1) = [1]
+    character(len=9), parameter :: key_kinds(1) = [character(len=9) :: 'string']
+    type(request_t) :: request
+    type(pair_list_t) :: values
+    type(error_t), allocatable :: error
+    character(len=:), allocatable :: key
+    logical :: binary
+
+    call connect_decode(incoming, key_names, key_numbers, key_kinds, values, binary, error)
+    if (.not. allocated(error)) then
+      request = connect_inner_request(incoming, 'DELETE', '', values%get('id'))
+      call read_key(request, key, error)
+    end if
+    if (.not. allocated(error)) call remove_row(request, key, error)
+    if (allocated(error)) then
+      call connect_fail(incoming, response, error)
+      return
+    end if
+    if (binary) then
+      call response%bytes(CONTENT_PROTO, '')
+    else
+      call response%bytes(CONTENT_JSON, '{}')
+    end if
+  end subroutine connect_delete
+
+  subroutine connect_reply(response, binary, row)
+    type(response_t), intent(inout) :: response
+    logical, intent(in) :: binary
+    type(gadgets_row_t), intent(in) :: row
     if (binary) then
       call response%bytes(CONTENT_PROTO, row_proto(row))
     else
       call response%bytes(CONTENT_JSON, row_connect_json(row))
     end if
-  end subroutine connect_get
+  end subroutine connect_reply
 
   !> La fila como mensaje protobuf. Un campo sin asignar (NULL) no se escribe.
   function row_proto(row) result(bytes)

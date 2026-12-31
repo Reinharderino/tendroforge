@@ -1,6 +1,6 @@
 !> Los números de campo del snapshot y el .proto que sale de ellos.
 program test_proto
-  use forge_entity_model, only: entity_t, OP_LIST, OP_SHOW
+  use forge_entity_model, only: entity_t, OP_CREATE, OP_DELETE, OP_LIST, OP_SHOW, OP_UPDATE
   use forge_proto, only: render_proto
   use forge_schema, only: number_snapshot, parse_schema, schema_t
   use forge_text, only: NL
@@ -75,7 +75,7 @@ contains
       '  reserved 11 viejo'//NL//'  reserved 12 otro'//NL
     type(schema_t) :: schema
     type(entity_t) :: entity
-    character(len=:), allocatable :: error, text, message
+    character(len=:), allocatable :: error, text, message, create
 
     call parse_schema(SNAPSHOT, schema, error)
     call record('snapshot de prueba', len(error) == 0, error)
@@ -147,6 +147,39 @@ contains
     call render_proto('tienda', 'pagos.f90f', entity, text, message)
     call record('sin operaciones de lectura no hay servicio', index(text, 'service') == 0, text)
 
+    ! ---- las escrituras ----
+    call prepare(entity, schema%tables(1))
+    entity%hidden(5) = .true.                   ! interno
+    entity%read_only(8) = .true.                ! cuota: se muestra pero no se escribe
+    entity%operations(OP_CREATE)%declared = .true.
+    entity%operations(OP_CREATE)%access = "permission='pagos.editar'"
+    entity%operations(OP_UPDATE)%declared = .true.
+    entity%operations(OP_DELETE)%declared = .true.
+    call render_proto('tienda', 'pagos.f90f', entity, text, message)
+    call record('con escrituras se genera', len(message) == 0, message)
+    call record('Create: solo lo escribible, con presencia explícita y el número de campo de la fila', &
+                index(text, 'message CreateTiposDePagoRequest {') > 0 .and. index(text, 'optional string nombre = 2;') > 0 .and. &
+                index(text, 'optional google.protobuf.Timestamp creado = 4;') > 0 .and. &
+                index(text, 'optional bool activo = 7;') > 0 .and. index(text, 'optional double peso = 9;') > 0, text)
+    create = text(index(text, 'message CreateTiposDePagoRequest {'):)
+    create = create(:index(create, '}'))
+    call record('no se escribe la clave, lo oculto, lo de solo lectura ni lo que no tiene equivalente', &
+                index(create, ' id ') == 0 .and. index(create, 'interno') == 0 .and. index(create, 'cuota') == 0 .and. &
+                index(create, 'raro') == 0, create)
+    call record('Update: la clave, los campos y clear_fields', index(text, 'message UpdateTiposDePagoRequest {') > 0 .and. &
+                index(text, '  int64 id = 1;  // la clave') > 0 .and. index(text, 'repeated string clear_fields = 1000;') > 0, text)
+    call record('Delete: la clave y una respuesta vacía', index(text, 'message DeleteTiposDePagoRequest {') > 0 .and. &
+                index(text, 'message DeleteTiposDePagoResponse {}') > 0, text)
+    call record('los rpc de escritura', index(text, 'rpc Create(CreateTiposDePagoRequest) returns (TiposDePagoRow);') > 0 .and. &
+                index(text, 'rpc Update(UpdateTiposDePagoRequest) returns (TiposDePagoRow);') > 0 .and. &
+                index(text, 'rpc Delete(DeleteTiposDePagoRequest) returns (DeleteTiposDePagoResponse);') > 0, text)
+    call record('el acceso de cada una queda documentado', index(text, "acceso: permission='pagos.editar'") > 0, text)
+    entity%operations(OP_UPDATE)%declared = .false.
+    entity%operations(OP_DELETE)%declared = .false.
+    call render_proto('tienda', 'pagos.f90f', entity, text, message)
+    call record('solo Create', index(text, 'rpc Create') > 0 .and. index(text, 'rpc Update') == 0 .and. &
+                index(text, 'rpc Delete') == 0 .and. index(text, 'clear_fields') == 0, text)
+
     call parse_schema('version 1'//NL//'table t'//NL//'  column id bigint not_null field 1'//NL// &
                       '  column limit integer field 2'//NL, schema, error)
     call prepare(entity, schema%tables(1))
@@ -167,7 +200,7 @@ contains
     entity%name = table%name
     entity%key = 1
     allocate (entity%hidden(size(table%columns)), entity%filtered(size(table%columns)), entity%searched(size(table%columns)), &
-              source=.false.)
+              entity%read_only(size(table%columns)), source=.false.)
   end subroutine prepare
 
   subroutine record(name, ok, detail)

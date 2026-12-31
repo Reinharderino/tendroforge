@@ -287,8 +287,12 @@ el `.proto` es solo texto (`forge_proto`). Trae la fila (`<Tabla>Row`) y, si la 
 - **`tendroforge_connect`** decodifica el mensaje de entrada, binario o JSON, a pares nombre-texto, y traduce los errores al
   formato de Connect. Un campo desconocido se ignora (como en protobuf); un tipo equivocado o un mensaje cortado, no.
 - **Autenticación.** Un token Bearer no pasa por CSRF; una cookie de sesión sí, así que un navegador envía `X-CSRF-Token`.
-- **Límite.** Solo lectura. `Update` necesita una máscara de campos porque protobuf no distingue "no enviado" de "cero".
-  gRPC queda fuera: exige HTTP/2 y libmicrohttpd no lo tiene.
+- **Escrituras sin máscara de campos.** Los mensajes de entrada llevan todos sus campos con presencia explícita (`optional`), y
+  `Update` agrega `clear_fields` para dejar algo en NULL. El mensaje se traduce (`connect_rest_body`) a un cuerpo JSON del REST y la
+  llamada entra por `read_object`, `read_row` y `insert_row`/`change_row`/`remove_row`; la petición interna copia la original
+  (usuario, permisos, cabeceras), así que los ganchos y la auditoría ven lo mismo que con el REST. Ningún camino de escritura
+  nuevo: solo un códec nuevo delante del de siempre.
+- **Límite.** gRPC queda fuera: exige HTTP/2 y libmicrohttpd no lo tiene.
 
 - **Números de campo estables.** El snapshot guarda el número asignado a cada columna, por nombre. Una
   columna nueva toma el siguiente número; una borrada queda como `reserved` y su número no se reutiliza.
@@ -362,7 +366,7 @@ worker ── UPDATE ... WHERE id = (SELECT ... FOR UPDATE SKIP LOCKED) ── r
 5. **Hecha en lo esencial.** Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), el
    lenguaje de handlers, JSON, base de datos y contratos, y el glosario, según
    [Generación desde la base](#generación-desde-la-base). Hecho también `forge new app`, `forge dev`, el arranque con `host_t` y
-   [Protobuf y Connect](#protobuf-y-connect-desde-la-base): un `.proto` por entidad y su servidor Connect de lectura
-   (`List` y `Get`, binario y proto3-JSON). Falta: `Create`, `Update` y `Delete` por Connect (piden una máscara de campos).
+   [Protobuf y Connect](#protobuf-y-connect-desde-la-base): un `.proto` por entidad y su servidor Connect
+   (`List`, `Get`, `Create`, `Update` y `Delete`, binario y proto3-JSON). Connect incluye las escrituras (`Create`, `Update` con `clear_fields` y `Delete`).
    gRPC queda fuera porque exige HTTP/2, y libmicrohttpd no lo tiene. Es trabajo de build, no un middleware: cambiar el
    contrato en caliente rompería a los clientes sin aviso.

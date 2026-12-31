@@ -40,10 +40,47 @@ message ListProductosResponse {
   bool has_more = 4;
 }
 
+// Crea una fila. Solo los campos que el cliente puede escribir, con presencia explícita:
+// un campo que no llega es "no enviado", no "cero".
+message CreateProductosRequest {
+  optional string nombre = 2;
+  optional string descripcion = 3;
+  optional string precio = 4;
+  optional int32 stock = 5;
+  optional bool activo = 6;
+  optional int64 categoria_id = 7;
+}
+
+// Cambia los campos que llegan. `clear_fields` nombra los que se dejan en NULL
+// (en JSON, un null hace lo mismo).
+message UpdateProductosRequest {
+  int64 id = 1;  // la clave
+  optional string nombre = 2;
+  optional string descripcion = 3;
+  optional string precio = 4;
+  optional int32 stock = 5;
+  optional bool activo = 6;
+  optional int64 categoria_id = 7;
+  repeated string clear_fields = 1000;
+}
+
+// Borra una fila por su clave.
+message DeleteProductosRequest {
+  int64 id = 1;
+}
+
+message DeleteProductosResponse {}
+
 // Connect unario sobre HTTP/1.1: POST /<paquete>.v1.ProductosService/<método>, en application/proto o application/json.
 service ProductosService {
   // acceso: permission='catalogo.ver'
   rpc List(ListProductosRequest) returns (ListProductosResponse);
   // acceso: permission='catalogo.ver'
   rpc Get(GetProductosRequest) returns (ProductosRow);
+  // acceso: permission='catalogo.editar'
+  rpc Create(CreateProductosRequest) returns (ProductosRow);
+  // acceso: permission='catalogo.editar'
+  rpc Update(UpdateProductosRequest) returns (ProductosRow);
+  // acceso: permission='catalogo.editar'
+  rpc Delete(DeleteProductosRequest) returns (DeleteProductosResponse);
 }

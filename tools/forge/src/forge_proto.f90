@@ -7,16 +7,30 @@
 !> Las columnas `hidden` no aparecen, como en la API JSON. Los filtros de `List` se numeran desde `3 + número de campo`, para
 !> que tampoco cambien cuando se agrega otro filtro.
 module forge_proto
-  use forge_entity_model, only: entity_t, OP_LIST, OP_SHOW
+  use forge_entity_model, only: entity_t, OP_CREATE, OP_DELETE, OP_LIST, OP_SHOW, OP_UPDATE
     use forge_text, only: NL, number_text
   implicit none
   private
-  public :: render_proto, proto_kind, request_kind, pascal, service_name, FILTER_BASE
+  public :: render_proto, proto_kind, request_kind, pascal, service_name, is_writable, FILTER_BASE, CLEAR_FIELDS_NUMBER
 
   !> El primer número de campo de un filtro de `List` es FILTER_BASE + el número de campo de su columna.
   integer, parameter :: FILTER_BASE = 3
 
+  !> El campo `clear_fields` de un `Update`: los campos que se dejan en NULL. Alto a propósito, para no chocar con las columnas.
+  integer, parameter :: CLEAR_FIELDS_NUMBER = 1000
+
 contains
+
+  !> ¿Puede el cliente escribir la columna `i`? No la clave, ni lo que genera la base, ni lo oculto, ni lo de solo lectura. Es el
+  !> mismo criterio del REST: el alta y el cambio de Connect aceptan exactamente los mismos campos.
+  pure logical function is_writable(entity, i)
+    type(entity_t), intent(in) :: entity
+    integer, intent(in) :: i
+    associate (column => entity%table%columns(i))
+      is_writable = column%kind /= '' .and. i /= entity%key .and. .not. column%generated .and. .not. entity%hidden(i) .and. &
+                    .not. entity%read_only(i)
+    end associate
+  end function is_writable
 
   !> El tipo protobuf de una columna: `string`, `int32`, `int64`, `bool`, `double` o `timestamp`; vacío si no tiene equivalente.
   pure function proto_kind(column_kind) result(kind)
@@ -155,10 +169,52 @@ contains
              NL//rpcs
     end if
 
+    if (entity%operations(OP_CREATE)%declared) then
+      text = text//NL//'// Crea una fila. Solo los campos que el cliente puede escribir, con presencia explícita:'//NL// &
+             '// un campo que no llega es "no enviado", no "cero".'//NL//'message Create'//table//'Request {'//NL// &
+             input_fields(entity)//'}'//NL
+      rpcs = rpcs//'  // '//access_note(entity, OP_CREATE)//NL//'  rpc Create(Create'//table//'Request) returns ('//row//');'//NL
+    end if
+
+    if (entity%operations(OP_UPDATE)%declared) then
+      key_kind = request_kind(entity%table%columns(entity%key)%kind)
+      text = text//NL//'// Cambia los campos que llegan. `clear_fields` nombra los que se dejan en NULL'//NL// &
+             '// (en JSON, un null hace lo mismo).'//NL//'message Update'//table//'Request {'//NL//'  '//key_kind//' '// &
+             entity%table%columns(entity%key)%name//' = '// &
+             number_text(entity%table%columns(entity%key)%field)//';  // la clave'//NL//input_fields(entity)// &
+             '  repeated string clear_fields = '//number_text(CLEAR_FIELDS_NUMBER)//';'//NL//'}'//NL
+      rpcs = rpcs//'  // '//access_note(entity, OP_UPDATE)//NL//'  rpc Update(Update'//table//'Request) returns ('//row//');'//NL
+    end if
+
+    if (entity%operations(OP_DELETE)%declared) then
+      key_kind = request_kind(entity%table%columns(entity%key)%kind)
+      text = text//NL//'// Borra una fila por su clave.'//NL//'message Delete'//table//'Request {'//NL//'  '//key_kind//' '// &
+             entity%table%columns(entity%key)%name//' = 1;'//NL//'}'//NL//NL//'message Delete'//table//'Response {}'//NL
+      rpcs = rpcs//'  // '//access_note(entity, OP_DELETE)//NL//'  rpc Delete(Delete'//table//'Request) returns (Delete'//table// &
+             'Response);'//NL
+    end if
+
     if (len(rpcs) > 0) text = text//NL//'// Connect unario sobre HTTP/1.1: POST /<paquete>.v1.'//service_name(entity%table%name)// &
                               '/<método>, en application/proto o application/json.'//NL//'service '// &
                               service_name(entity%table%name)//' {'//NL//rpcs//'}'//NL
   end subroutine render_service
+
+  !> Los campos de un mensaje de entrada: las columnas escribibles, con el número de campo de la fila y presencia explícita.
+  function input_fields(entity) result(fields)
+    type(entity_t), intent(in) :: entity
+    character(len=:), allocatable :: fields, kind
+    integer :: i
+
+    fields = ''
+    do i = 1, size(entity%table%columns)
+      if (.not. is_writable(entity, i)) cycle
+      kind = proto_kind(entity%table%columns(i)%kind)
+      if (len(kind) == 0) cycle
+      if (kind == 'timestamp') kind = 'google.protobuf.Timestamp'
+      fields = fields//'  optional '//kind//' '//entity%table%columns(i)%name//' = '// &
+               number_text(entity%table%columns(i)%field)//';'//NL
+    end do
+  end function input_fields
 
   function access_note(entity, operation) result(note)
     type(entity_t), intent(in) :: entity

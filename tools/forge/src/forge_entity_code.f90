@@ -2,7 +2,7 @@
 !> puede estar mal lo rechaza antes forge_entity.
 module forge_entity_code
   use forge_entity_model
-  use forge_proto, only: FILTER_BASE, proto_kind, request_kind, service_name
+  use forge_proto, only: CLEAR_FIELDS_NUMBER, FILTER_BASE, is_writable, proto_kind, request_kind, service_name
   use forge_text, only: NL, emit, number_text
   implicit none
   private
@@ -55,7 +55,7 @@ contains
     finds = shows .or. writes .or. entity%hooks(HOOK_DELETE) .or. (deletes .and. allocated(entity%pages))
     transactional = any(entity%hooks(HOOK_CREATE:))
     paged = allocated(entity%pages)
-    connect = present(package) .and. (lists .or. shows)
+    connect = present(package) .and. (lists .or. shows .or. creates .or. updates .or. deletes)
 
     call put(0, 'module '//name//'_entity')
     kinds = ''
@@ -138,8 +138,7 @@ contains
 
     logical function writable(i)
       integer, intent(in) :: i
-      writable = known(i) .and. i /= entity%key .and. .not. entity%table%columns(i)%generated .and. &
-                 .not. entity%hidden(i) .and. .not. entity%read_only(i)
+      writable = is_writable(entity, i)
     end function writable
 
     !> Columnas que el cliente no escribe pero un gancho sí puede.
@@ -193,7 +192,7 @@ contains
       if (entity%audited) names = names//', audit'
       call put(1, 'use tendroforge, only: '//names)
       if (connect) call put(1, 'use tendroforge, only: connect_decode, connect_fail, connect_add, pb_writer_t, CONTENT_JSON, '// &
-                            'CONTENT_PROTO, pair_list_t, to_text')
+                            'CONTENT_PROTO, pair_list_t, to_text, connect_rest_body, connect_inner_request')
     end subroutine put_uses
 
     subroutine put_interfaces()
@@ -417,15 +416,21 @@ contains
       base = '/'//package//'.v1.'//service_name(name)//'/'
       call put_any_route(OP_LIST, 'post', base//'List', 'connect_list', 'Connect: lista '//name//'.')
       call put_any_route(OP_SHOW, 'post', base//'Get', 'connect_get', 'Connect: muestra una fila de '//name//'.')
+      call put_any_route(OP_CREATE, 'post', base//'Create', 'connect_create', 'Connect: crea una fila de '//name//'.')
+      call put_any_route(OP_UPDATE, 'post', base//'Update', 'connect_update', 'Connect: cambia una fila de '//name//'.')
+      call put_any_route(OP_DELETE, 'post', base//'Delete', 'connect_delete', 'Connect: borra una fila de '//name//'.')
     end subroutine put_connect_routes
 
     !> Declara los campos de un mensaje de petición para connect_decode.
-    subroutine put_message_fields(names, numbers, kinds, total)
+    subroutine put_message_fields(names, numbers, kinds, total, prefix)
       character(len=*), intent(in) :: names(:), kinds(:)
       integer, intent(in) :: numbers(:), total
-      character(len=:), allocatable :: name_list, number_list, kind_list
+      character(len=*), intent(in), optional :: prefix
+      character(len=:), allocatable :: name_list, number_list, kind_list, stem
       integer :: i, width
 
+      stem = 'field_'
+      if (present(prefix)) stem = prefix
       width = 1
       name_list = ''
       number_list = ''
@@ -436,10 +441,11 @@ contains
         number_list = join(number_list, number_text(numbers(i)))
         kind_list = join(kind_list, "'"//trim(kinds(i))//"'")
       end do
-      call put(2, 'character(len='//number_text(width)//'), parameter :: field_names('//number_text(total)//') = '// &
+      call put(2, 'character(len='//number_text(width)//'), parameter :: '//stem//'names('//number_text(total)//') = '// &
                '[character(len='//number_text(width)//') :: '//name_list//']')
-      call put(2, 'integer, parameter :: field_numbers('//number_text(total)//') = ['//number_list//']')
-      call put(2, 'character(len=6), parameter :: field_kinds('//number_text(total)//') = [character(len=6) :: '//kind_list//']')
+      call put(2, 'integer, parameter :: '//stem//'numbers('//number_text(total)//') = ['//number_list//']')
+      call put(2, 'character(len=9), parameter :: '//stem//'kinds('//number_text(total)//') = '// &
+               '[character(len=9) :: '//kind_list//']')
     end subroutine put_message_fields
 
     subroutine put_connect_list()
@@ -465,7 +471,7 @@ contains
         numbers(total) = FILTER_BASE + entity%table%columns(i)%field
       end do
 
-      call put(1, '!> Connect `List`: el mismo `fetch_rows` del REST, con los filtros que llegan en el mensaje.')
+      call put(1, '!> Connect `List`: el mismo `fetch_rows` del REST, con los filtros del mensaje.')
       call put(1, 'subroutine connect_list(request, response)')
       call put(2, 'type(request_t), intent(in) :: request')
       call put(2, 'type(response_t), intent(inout) :: response')
@@ -525,7 +531,7 @@ contains
       names(1) = key_name
       kinds(1) = request_kind(entity%table%columns(entity%key)%kind)
       numbers(1) = 1
-      call put(1, '!> Connect `Get`: el mismo `find_row` del REST. La clave llega en el mensaje, no en la URL.')
+      call put(1, '!> Connect `Get`: el mismo `find_row` del REST. La clave llega en el mensaje.')
       call put(1, 'subroutine connect_get(request, response)')
       call put(2, 'type(request_t), intent(in) :: request')
       call put(2, 'type(response_t), intent(inout) :: response')
@@ -548,11 +554,7 @@ contains
       call put(3, 'call connect_fail(request, response, error)')
       call put(3, 'return')
       call put(2, 'end if')
-      call put(2, 'if (binary) then')
-      call put(3, 'call response%bytes(CONTENT_PROTO, row_proto(row))')
-      call put(2, 'else')
-      call put(3, 'call response%bytes(CONTENT_JSON, row_connect_json(row))')
-      call put(2, 'end if')
+      call put(2, 'call connect_reply(response, binary, row)')
       call put(1, 'end subroutine connect_get')
       call blank()
     end subroutine put_connect_get
@@ -592,10 +594,160 @@ contains
       call blank()
     end subroutine put_connect_codecs
 
+    !> La respuesta de una llamada que devuelve una fila: la misma en binario o en proto3-JSON.
+    subroutine put_connect_reply()
+      call put(1, 'subroutine connect_reply(response, binary, row)')
+      call put(2, 'type(response_t), intent(inout) :: response')
+      call put(2, 'logical, intent(in) :: binary')
+      call put(2, 'type('//name//'_row_t), intent(in) :: row')
+      call put(2, 'if (binary) then')
+      call put(3, 'call response%bytes(CONTENT_PROTO, row_proto(row))')
+      call put(2, 'else')
+      call put(3, 'call response%bytes(CONTENT_JSON, row_connect_json(row))')
+      call put(2, 'end if')
+      call put(1, 'end subroutine connect_reply')
+      call blank()
+    end subroutine put_connect_reply
+
+    !> Falla una llamada: responde el error en el formato de Connect y termina.
+    subroutine put_connect_failure()
+      call put(2, 'if (allocated(error)) then')
+      call put(3, 'call connect_fail(incoming, response, error)')
+      call put(3, 'return')
+      call put(2, 'end if')
+    end subroutine put_connect_failure
+
+    !> Los campos de entrada de un alta o un cambio: las columnas escribibles, con el número de campo de la fila.
+    subroutine put_input_fields(with_clear)
+      logical, intent(in) :: with_clear
+      character(len=64) :: names(columns + 1), kinds(columns + 1)
+      integer :: numbers(columns + 1), total, i
+
+      total = 0
+      do i = 1, columns
+        if (.not. writable(i)) cycle
+        total = total + 1
+        names(total) = entity%table%columns(i)%name
+        kinds(total) = proto_kind(entity%table%columns(i)%kind)
+        numbers(total) = entity%table%columns(i)%field
+      end do
+      if (with_clear) then
+        total = total + 1
+        names(total) = 'clear_fields'
+        kinds(total) = 'strings'
+        numbers(total) = CLEAR_FIELDS_NUMBER
+      end if
+      call put_message_fields(names, numbers, kinds, total)
+    end subroutine put_input_fields
+
+    !> La clave de una petición de Update o Delete, en tablas aparte (la clave no es un campo del cuerpo REST).
+    subroutine put_key_fields(number)
+      integer, intent(in) :: number
+      character(len=64) :: names(1), kinds(1)
+      integer :: numbers(1)
+
+      names(1) = entity%table%columns(entity%key)%name
+      kinds(1) = request_kind(entity%table%columns(entity%key)%kind)
+      numbers(1) = number
+      call put_message_fields(names, numbers, kinds, 1, 'key_')
+    end subroutine put_key_fields
+
+    subroutine put_connect_create()
+      call put(1, '!> Connect `Create`: el mensaje entra por el mismo `read_row` e `insert_row` del REST.')
+      call put(1, 'subroutine connect_create(incoming, response)')
+      call put(2, 'type(request_t), intent(in) :: incoming')
+      call put(2, 'type(response_t), intent(inout) :: response')
+      call put_input_fields(.false.)
+      call put(2, 'type(request_t) :: request')
+      call put(2, 'type(error_t), allocatable :: error')
+      call put(2, 'type(json_t) :: body')
+      call put(2, 'type('//name//'_row_t) :: row')
+      call put(2, 'logical :: seen('//seen_size()//'), binary')
+      call put(2, 'character(len=:), allocatable :: id, rest')
+      call blank()
+      call put(2, 'call connect_rest_body(incoming, field_names, field_numbers, field_kinds, rest, binary, error)')
+      call put(2, 'if (.not. allocated(error)) then')
+      call put(3, "request = connect_inner_request(incoming, 'POST', rest)")
+      call put(3, "call read_object(request, '"//writable_names()//"', body, error)")
+      call put(2, 'end if')
+      call put(2, 'if (.not. allocated(error)) call read_row(body, row, seen, '//creating_for(.false., '.true.')//'error)')
+      call put(2, 'if (.not. allocated(error)) call insert_row('//request_for(HOOK_CREATE)//'row, seen, id, error)')
+      call put_connect_failure()
+      call put(2, 'call connect_reply(response, binary, row)')
+      call put(1, 'end subroutine connect_create')
+      call blank()
+    end subroutine put_connect_create
+
+    subroutine put_connect_update()
+      call put(1, '!> Connect `Update`: lo que llega se cambia; `clear_fields` (o un null) deja un campo en NULL.')
+      call put(1, 'subroutine connect_update(incoming, response)')
+      call put(2, 'type(request_t), intent(in) :: incoming')
+      call put(2, 'type(response_t), intent(inout) :: response')
+      call put_input_fields(.true.)
+      call put_key_fields(entity%table%columns(entity%key)%field)
+      call put(2, 'type(request_t) :: request')
+      call put(2, 'type(pair_list_t) :: values')
+      call put(2, 'type(error_t), allocatable :: error')
+      call put(2, 'type(json_t) :: body')
+      call put(2, 'type('//name//'_row_t) :: input, row')
+      call put(2, 'logical :: seen('//seen_size()//'), binary')
+      call put(2, 'character(len=:), allocatable :: rest')
+      call put_key('key')
+      call blank()
+      call put(2, 'call connect_decode(incoming, key_names, key_numbers, key_kinds, values, binary, error)')
+      call put(2, 'if (.not. allocated(error)) call connect_rest_body(incoming, field_names, field_numbers, field_kinds, rest, &')
+      call put(3, 'binary, error)')
+      call put(2, 'if (.not. allocated(error)) then')
+      call put(3, "request = connect_inner_request(incoming, 'PATCH', rest, values%get('"// &
+               entity%table%columns(entity%key)%name//"'))")
+      call put(3, 'call read_key(request, key, error)')
+      call put(2, 'end if')
+      call put(2, "if (.not. allocated(error)) call read_object(request, '"//writable_names()//"', body, error)")
+      call put(2, 'if (.not. allocated(error)) call read_row(body, input, seen, '//creating_for(.false., '.false.')//'error)')
+      call put(2, 'if (.not. allocated(error)) call change_row('//request_for(HOOK_UPDATE)//'key, input, seen, row, error)')
+      call put_connect_failure()
+      call put(2, 'call connect_reply(response, binary, row)')
+      call put(1, 'end subroutine connect_update')
+      call blank()
+    end subroutine put_connect_update
+
+    subroutine put_connect_delete()
+      call put(1, '!> Connect `Delete`: la clave llega en el mensaje; la respuesta es un mensaje vacío.')
+      call put(1, 'subroutine connect_delete(incoming, response)')
+      call put(2, 'type(request_t), intent(in) :: incoming')
+      call put(2, 'type(response_t), intent(inout) :: response')
+      call put_key_fields(1)
+      call put(2, 'type(request_t) :: request')
+      call put(2, 'type(pair_list_t) :: values')
+      call put(2, 'type(error_t), allocatable :: error')
+      call put_key('key')
+      call put(2, 'logical :: binary')
+      call blank()
+      call put(2, 'call connect_decode(incoming, key_names, key_numbers, key_kinds, values, binary, error)')
+      call put(2, 'if (.not. allocated(error)) then')
+      call put(3, "request = connect_inner_request(incoming, 'DELETE', '', values%get('"// &
+               entity%table%columns(entity%key)%name//"'))")
+      call put(3, 'call read_key(request, key, error)')
+      call put(2, 'end if')
+      call put(2, 'if (.not. allocated(error)) call remove_row('//request_for(HOOK_DELETE)//'key, error)')
+      call put_connect_failure()
+      call put(2, 'if (binary) then')
+      call put(3, "call response%bytes(CONTENT_PROTO, '')")
+      call put(2, 'else')
+      call put(3, "call response%bytes(CONTENT_JSON, '{}')")
+      call put(2, 'end if')
+      call put(1, 'end subroutine connect_delete')
+      call blank()
+    end subroutine put_connect_delete
+
     subroutine put_connect()
       if (lists) call put_connect_list()
       if (shows) call put_connect_get()
-      call put_connect_codecs()
+      if (creates) call put_connect_create()
+      if (updates) call put_connect_update()
+      if (deletes) call put_connect_delete()
+      if (shows .or. creates .or. updates) call put_connect_reply()
+      if (lists .or. shows .or. creates .or. updates) call put_connect_codecs()
     end subroutine put_connect
 
     subroutine put_show()
