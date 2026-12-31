@@ -57,8 +57,8 @@ contains
 
     uses = ''
     calls = ''
-    call each_line(routes, add_route)
-    call each_line(services, add_service)
+    call collect(routes, .true., uses, calls)
+    call collect(services, .false., uses, calls)
     generated = 'module '//name//NL// &
                 '  use tendroforge, only: host_t'//NL// &
                 uses// &
@@ -73,39 +73,30 @@ contains
                 '  end subroutine wire_modules'//NL// &
                 'end module '//name//NL
 
-  contains
-
-    subroutine add_route(module, procedure)
-      character(len=*), intent(in) :: module, procedure
-      uses = uses//'  use '//module//', only: '//procedure//NL
-      calls = calls//'    call '//procedure//'(host%app)'//NL
-    end subroutine add_route
-
-    subroutine add_service(module, type_name)
-      character(len=*), intent(in) :: module, type_name
-      uses = uses//'  use '//module//', only: '//type_name//NL
-      calls = calls//'    call host%use('//type_name//'())'//NL
-    end subroutine add_service
-
   end subroutine translate_modules
 
-  !> Llama a `process(izquierda, derecha)` por cada línea `izquierda=derecha`.
-  subroutine each_line(lines, process)
+  !> Por cada línea `modulo=nombre` agrega su `use` y su llamada. Una ruta se registra con `register_x(host%app)`; un
+  !> servicio, con `host%use(tipo())`. Sin procedimientos como argumento: gfortran los lleva en un trampolín de pila.
+  subroutine collect(lines, routes, uses, calls)
     character(len=*), intent(in) :: lines
-    interface
-      subroutine process(left, right)
-        character(len=*), intent(in) :: left, right
-      end subroutine process
-    end interface
+    logical, intent(in) :: routes
+    character(len=:), allocatable, intent(inout) :: uses, calls
     integer :: start, finish, equals
 
     start = 1
     do while (start <= len(lines))
       finish = start + index(lines(start:), NL) - 2
       equals = start + index(lines(start:finish), '=') - 1
-      call process(lines(start:equals - 1), lines(equals + 1:finish))
+      associate (module => lines(start:equals - 1), name => lines(equals + 1:finish))
+        uses = uses//'  use '//module//', only: '//name//NL
+        if (routes) then
+          calls = calls//'    call '//name//'(host%app)'//NL
+        else
+          calls = calls//'    call host%use('//name//'())'//NL
+        end if
+      end associate
       start = finish + 2
     end do
-  end subroutine each_line
+  end subroutine collect
 
 end module forge_modules
