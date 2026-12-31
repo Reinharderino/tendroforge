@@ -1,10 +1,15 @@
 {
   "family": "hola",
-  "requiresCompatibilities": ["FARGATE"],
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
   "networkMode": "awsvpc",
   "cpu": "256",
   "memory": "512",
-  "runtimePlatform": { "operatingSystemFamily": "LINUX", "cpuArchitecture": "X86_64" },
+  "runtimePlatform": {
+    "operatingSystemFamily": "LINUX",
+    "cpuArchitecture": "X86_64"
+  },
   "executionRoleArn": "arn:aws:iam::ACCOUNT_ID:role/ecsTaskExecutionRole",
   "containerDefinitions": [
     {
@@ -14,10 +19,33 @@
       "user": "65532",
       "readonlyRootFilesystem": true,
       "stopTimeout": 30,
-      "portMappings": [{ "containerPort": 8080, "protocol": "tcp" }],
+      "portMappings": [
+        {
+          "containerPort": 8080,
+          "protocol": "tcp"
+        }
+      ],
       "environment": [
-        { "name": "SHUTDOWN_GRACE_S", "value": "20" },
-        { "name": "WORKERS", "value": "2" }
+        {
+          "name": "SHUTDOWN_GRACE_S",
+          "value": "20"
+        },
+        {
+          "name": "WORKERS",
+          "value": "2"
+        },
+        {
+          "name": "JOB_WORKERS",
+          "value": "1"
+        },
+        {
+          "name": "DATABASE_URL",
+          "value": "postgresql://hola@DB_HOST:5432/hola"
+        },
+        {
+          "name": "PUBLIC_URL",
+          "value": "https://CAMBIAR.example.com"
+        }
       ],
       "logConfiguration": {
         "logDriver": "awslogs",
@@ -26,7 +54,17 @@
           "awslogs-region": "REGION",
           "awslogs-stream-prefix": "app"
         }
-      }
+      },
+      "secrets": [
+        {
+          "name": "PGPASSWORD",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:hola/db-password"
+        },
+        {
+          "name": "APP_SECRET_KEY",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:hola/app-secret-key"
+        }
+      ]
     }
   ]
 }

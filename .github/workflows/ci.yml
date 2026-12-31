@@ -7,7 +7,15 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    # amd64 manda. arm64 (Graviton, Apple Silicon) corre lo mismo y, hasta ver su primera corrida verde, no bloquea: nadie lo había
+    # compilado fuera de x86_64. Cuando pase, quitar continue-on-error.
+    name: check (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.runner == 'ubuntu-24.04-arm' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     services:
       postgres:
         image: postgres:16

@@ -1,3 +1,20 @@
+# Despliegue mínimo de una app TendroForge. Reemplaza REGISTRY, TAG y los valores marcados con CAMBIAR.
+#
+# Lo que no está probado: este manifiesto no se ha aplicado a un clúster real (solo se valida su sintaxis). El contenedor sí se
+# ha probado con las mismas restricciones: sin root, disco de solo lectura, sin capabilities y con PostgreSQL.
+#
+# Conexiones a PostgreSQL: cada worker HTTP y cada worker de trabajos abre una. Réplicas x (WORKERS + JOB_WORKERS) debe caber en
+# el max_connections de la base: con 2 réplicas, WORKERS=2 y un worker de trabajos son 6.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: hola
+type: Opaque
+stringData:
+  # Cámbialos por los reales, o crea el Secret aparte y borra este bloque. APP_SECRET_KEY: openssl rand -base64 32
+  PGPASSWORD: CAMBIAR
+  APP_SECRET_KEY: CAMBIAR
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -12,14 +29,15 @@ spec:
       labels: {app: hola}
     spec:
       automountServiceAccountToken: false
-      # Debe superar la pausa de preStop más SHUTDOWN_GRACE_S.
-      terminationGracePeriodSeconds: 30
+      # Debe superar la pausa de preStop (5) más SHUTDOWN_GRACE_S (20) y los 5 s de margen del maestro.
+      terminationGracePeriodSeconds: 40
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: app
+          # La imagen es multi-arquitectura si se construye con buildx (linux/amd64 y linux/arm64): sirve para nodos Graviton.
           image: REGISTRY/hola:TAG
           ports:
             - {name: http, containerPort: 8080}
@@ -27,10 +45,27 @@ spec:
             - {name: SHUTDOWN_GRACE_S, value: "20"}
             # La cuota de CPU no cambia las CPUs visibles: sin esto habría un worker por CPU del nodo.
             - {name: WORKERS, value: "2"}
+            # Un proceso aparte ejecuta los trabajos en segundo plano si la app registró alguno ("0" lo apaga).
+            - {name: JOB_WORKERS, value: "1"}
+            # La contraseña no va en la URL.
+            - {name: DATABASE_URL, value: "postgresql://hola@postgres:5432/hola"}
+            - {name: PUBLIC_URL, value: "https://CAMBIAR.example.com"}
+            # FORWARDED_IP_HEADER: sin él, la IP del cliente es la del balanceador y el límite de intentos de login por IP
+            # se comparte entre todos. Actívalo solo si el proxy SOBRESCRIBE esa cabecera siempre (ingress-nginx con
+            # X-Real-IP); si la deja pasar o solo la agrega, un cliente puede falsear su IP.
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: hola, key: PGPASSWORD}}
+            - name: APP_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: hola, key: APP_SECRET_KEY}}
           lifecycle:
             preStop:
               # Da tiempo a que el Service deje de enviar tráfico antes de cerrar el puerto.
               exec: {command: ["sleep", "5"]}
+          # Las migraciones corren antes de abrir el puerto, con un lock consultivo: dos réplicas no migran a la vez. Hasta 60 s.
+          startupProbe:
+            httpGet: {path: /health/live, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
           livenessProbe:
             httpGet: {path: /health/live, port: http}
             periodSeconds: 10
@@ -40,6 +75,7 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 3
           resources:
+            # Medido: maestro, 2 workers HTTP y uno de trabajos usan unos 10 MiB.
             requests: {cpu: 100m, memory: 32Mi}
             limits: {memory: 128Mi}
           securityContext:
@@ -55,3 +91,13 @@ spec:
   selector: {app: hola}
   ports:
     - {name: http, port: 80, targetPort: http}
+---
+# Un mantenimiento del clúster no baja las dos réplicas a la vez.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: hola
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: hola}

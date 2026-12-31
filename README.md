@@ -563,9 +563,19 @@ Reglas y ejemplos completos en el [glosario](docs/GLOSARIO.md#contratos-y-tipos-
 
 ## Desplegar
 
-- **Kubernetes:** `deploy/kubernetes.yaml`. Reemplaza `REGISTRY` y `TAG`.
-- **ECS Fargate:** `deploy/ecs-task-definition.json`. Reemplaza `ACCOUNT_ID`, `REGION` y `TAG`; apunta el
-  health check del balanceador a `/health/ready`.
+- **Kubernetes:** `deploy/kubernetes.yaml` (Secret, Deployment con sondas de arranque, vida y disponibilidad, Service y
+  PodDisruptionBudget). Reemplaza `REGISTRY`, `TAG` y lo marcado `CAMBIAR`.
+- **ECS Fargate:** `deploy/ecs-task-definition.json`, con los secretos desde Secrets Manager. Reemplaza `ACCOUNT_ID`, `REGION`, `DB_HOST` y
+  `TAG`; apunta el health check del balanceador a `/health/ready` (la imagen no trae `curl`, así que no uses un health check del
+  contenedor). Para Graviton, cambia `cpuArchitecture` a `ARM64` y usa una imagen `linux/arm64`.
+
+Sin verificar en un clúster real: los manifiestos solo se han validado como YAML y JSON, y el contenedor sí se ha probado con las
+mismas restricciones (sin root, disco de solo lectura, sin capabilities).
+
+**IP del cliente detrás de un balanceador.** Por defecto `request%client_ip` es la del balanceador, y el límite de intentos de login
+por IP se comparte entre todos. `FORWARDED_IP_HEADER` le dice qué cabecera confiar, y solo es seguro si el proxy la **sobrescribe**
+siempre: con nginx, `proxy_set_header X-Real-IP $remote_addr`. Con un ALB de AWS, `X-Forwarded-For` no sirve: el ALB agrega la IP
+real al final pero conserva lo que el cliente haya puesto antes, y se tomaría la primera entrada.
 
 El TLS lo termina el Ingress o el balanceador: el contenedor habla HTTP.
 
