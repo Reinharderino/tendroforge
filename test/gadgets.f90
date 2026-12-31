@@ -12,6 +12,8 @@ module gadgets_entity
       read_filter, ilike, like_pattern, operator(.or.), json_add, read_key, fail, changes_t, &
       json_t, read_field, read_object, set_value, db_insert, db_update, db_delete, db_begin, &
       db_commit, db_rollback, audit
+  use tendroforge, only: connect_decode, connect_fail, connect_add, pb_writer_t, CONTENT_JSON, &
+      CONTENT_PROTO, pair_list_t, to_text
   implicit none
   private
   public :: gadgets, gadgets_t, gadgets_row_t, init_gadgets, register_gadgets
@@ -140,6 +142,10 @@ contains
         summary='Página: confirma el borrado.')
     call app%post('/ver/gadgets/{id}/borrar', delete_submit, permission='gadgets.borrar', &
         summary='Página: borra.')
+    call app%post('/tendroforge.v1.GadgetsService/List', connect_list, &
+        summary='Connect: lista gadgets.')
+    call app%post('/tendroforge.v1.GadgetsService/Get', connect_get, permission=AUTHENTICATED, &
+        summary='Connect: muestra una fila de gadgets.')
   end subroutine register_gadgets
 
   subroutine list_rows(request, response)
@@ -822,6 +828,147 @@ contains
     call json_add(json, 'e', row%e)
     json = '{'//json//'}'
   end function row_json
+
+  !> Connect `List`: el mismo `fetch_rows` del REST, con los filtros que llegan en el mensaje.
+  subroutine connect_list(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    character(len=6), parameter :: field_names(8) = [character(len=6) :: 'limit', 'offset', 'q', &
+        'name', 'init', 'peso', 'activo', 'grande']
+    integer, parameter :: field_numbers(8) = [1, 2, 3, 5, 6, 8, 13, 14]
+    character(len=6), parameter :: field_kinds(8) = [character(len=6) :: 'int32', 'int32', &
+        'string', 'string', 'int32', 'double', 'bool', 'int64']
+    type(request_t) :: inner
+    type(pair_list_t) :: values
+    type(error_t), allocatable :: error
+    type(result_t) :: result
+    type(gadgets_row_t) :: row
+    type(pb_writer_t) :: message
+    character(len=:), allocatable :: items
+    logical :: binary
+    integer :: limit, offset, i
+
+    call connect_decode(request, field_names, field_numbers, field_kinds, values, binary, error)
+    if (.not. allocated(error)) then
+      inner = request
+      do i = 1, values%count()
+        call inner%query%add(values%name_at(i), values%value_at(i))
+      end do
+      call fetch_rows(inner, result, limit, offset, error)
+    end if
+    if (allocated(error)) then
+      call connect_fail(request, response, error)
+      return
+    end if
+    if (binary) then
+      do i = 1, min(result%rows(), limit)
+        call load_row(result, i, row)
+        call message%message(1, row_proto(row))
+      end do
+      call message%int32(2, limit)
+      call message%int32(3, offset)
+      call message%bool(4, result%rows() > limit)
+      call response%bytes(CONTENT_PROTO, message%contents())
+    else
+      items = ''
+      do i = 1, min(result%rows(), limit)
+        call load_row(result, i, row)
+        if (i > 1) items = items//','
+        items = items//row_connect_json(row)
+      end do
+      call response%bytes(CONTENT_JSON, '{"items":['//items//'],"limit":'//to_text(limit)// &
+          ',"offset":'//to_text(offset)// ',"has_more":'//trim(merge('true ', 'false', &
+          result%rows() > limit))//'}')
+    end if
+  end subroutine connect_list
+
+  !> Connect `Get`: el mismo `find_row` del REST. La clave llega en el mensaje, no en la URL.
+  subroutine connect_get(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    character(len=2), parameter :: field_names(1) = [character(len=2) :: 'id']
+    integer, parameter :: field_numbers(1) = [1]
+    character(len=6), parameter :: field_kinds(1) = [character(len=6) :: 'string']
+    type(request_t) :: inner
+    type(pair_list_t) :: values
+    type(error_t), allocatable :: error
+    type(gadgets_row_t) :: row
+    character(len=:), allocatable :: key
+    logical :: binary
+
+    call connect_decode(request, field_names, field_numbers, field_kinds, values, binary, error)
+    if (.not. allocated(error)) then
+      inner = request
+      if (values%has('id')) call inner%params%add('id', values%get('id'))
+      call read_key(inner, key, error)
+    end if
+    if (.not. allocated(error)) call find_row(key, row, error)
+    if (allocated(error)) then
+      call connect_fail(request, response, error)
+      return
+    end if
+    if (binary) then
+      call response%bytes(CONTENT_PROTO, row_proto(row))
+    else
+      call response%bytes(CONTENT_JSON, row_connect_json(row))
+    end if
+  end subroutine connect_get
+
+  !> La fila como mensaje protobuf. Un campo sin asignar (NULL) no se escribe.
+  function row_proto(row) result(bytes)
+    type(gadgets_row_t), intent(in) :: row
+    character(len=:), allocatable :: bytes
+    type(pb_writer_t) :: message
+
+    if (allocated(row%id)) call message%string(1, row%id)
+    if (allocated(row%name)) call message%string(2, row%name)
+    if (allocated(row%init_)) call message%int32(3, row%init_)
+    if (allocated(row%column_)) call message%string(4, row%column_)
+    if (allocated(row%peso)) call message%double(5, row%peso)
+    if (allocated(row%alto)) call message%double(6, row%alto)
+    if (allocated(row%nivel)) call message%int32(7, row%nivel)
+    if (allocated(row%fecha)) call message%string(8, row%fecha)
+    if (allocated(row%hecho_en)) call message%timestamp(9, row%hecho_en)
+    if (allocated(row%activo)) call message%bool(10, row%activo)
+    if (allocated(row%grande)) call message%int64(11, row%grande)
+    if (allocated(row%precio)) call message%string(12, row%precio)
+    if (allocated(row%revision)) call message%int32(13, row%revision)
+    if (allocated(row%duplicado)) call message%int32(14, row%duplicado)
+    if (allocated(row%a)) call message%string(16, row%a)
+    if (allocated(row%b)) call message%string(17, row%b)
+    if (allocated(row%c)) call message%string(18, row%c)
+    if (allocated(row%d)) call message%string(19, row%d)
+    if (allocated(row%e)) call message%string(20, row%e)
+    bytes = message%contents()
+  end function row_proto
+
+  !> La fila como proto3-JSON: los enteros de 64 bits van como texto y lo que es NULL se omite.
+  function row_connect_json(row) result(json)
+    type(gadgets_row_t), intent(in) :: row
+    character(len=:), allocatable :: json
+
+    json = ''
+    call connect_add(json, 'id', row%id)
+    call connect_add(json, 'name', row%name)
+    call connect_add(json, 'init', row%init_)
+    call connect_add(json, 'column', row%column_)
+    call connect_add(json, 'peso', row%peso)
+    call connect_add(json, 'alto', row%alto)
+    call connect_add(json, 'nivel', row%nivel)
+    call connect_add(json, 'fecha', row%fecha)
+    call connect_add(json, 'hecho_en', row%hecho_en)
+    call connect_add(json, 'activo', row%activo)
+    call connect_add(json, 'grande', row%grande)
+    call connect_add(json, 'precio', row%precio)
+    call connect_add(json, 'revision', row%revision)
+    call connect_add(json, 'duplicado', row%duplicado)
+    call connect_add(json, 'a', row%a)
+    call connect_add(json, 'b', row%b)
+    call connect_add(json, 'c', row%c)
+    call connect_add(json, 'd', row%d)
+    call connect_add(json, 'e', row%e)
+    json = '{'//json//'}'
+  end function row_connect_json
 
 end module gadgets_entity
 # 22 "gadgets.f90f"

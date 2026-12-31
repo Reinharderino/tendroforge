@@ -272,12 +272,23 @@ extensiones del `.f90f`. Se repite esto, en cada una de sus cinco secciones:
 - **Guardas de autoprotección:** no deshabilitarse, no quitarse el rol admin, no borrar el rol admin.
   Son reglas de dominio y deben seguir siendo código propio (puntos de extensión), no declaraciones.
 
-### Protobuf desde la base
+### Protobuf y Connect desde la base
 
 Hecho: `forge build` escribe un `.proto` por `entity`, junto al `.f90f`, a partir del snapshot; no hace falta `protoc`, porque
-el `.proto` es solo texto (`forge_proto`). Es un mensaje `<Tabla>Row` con las columnas que la API expone. Los clientes generan
-su código desde él con sus herramientas. Todavía no hay codificación binaria ni Connect en el servidor: el `.proto` es el
-contrato para clientes tipados, y el servidor sigue hablando JSON.
+el `.proto` es solo texto (`forge_proto`). Trae la fila (`<Tabla>Row`) y, si la entidad lista o muestra, el servicio
+`<Tabla>Service` con `List` y `Get`. El servidor lo sirve como Connect unario sobre HTTP/1.1 (`src/connect`):
+
+- **El códec cambia, la lógica no.** Los handlers `connect_list` y `connect_get` que genera `forge build` convierten el mensaje de
+  entrada a los mismos parámetros que lee el REST y llaman a `fetch_rows` y `find_row`; solo la salida se codifica distinto
+  (`row_proto`, binario, y `row_connect_json`, proto3-JSON). Permisos, filtros, búsqueda y paginación son uno solo.
+- **`tendroforge_protobuf`** es el formato de cable, lo justo: varints, `int32`/`int64`, `bool`, `double`, textos, mensajes
+  anidados y `Timestamp`. Se prueba contra los ejemplos de la documentación de protobuf y contra fechas de `date(1)`, no contra
+  sí mismo, y se somete a fuzz como el resto de lo que recibe entrada ajena.
+- **`tendroforge_connect`** decodifica el mensaje de entrada, binario o JSON, a pares nombre-texto, y traduce los errores al
+  formato de Connect. Un campo desconocido se ignora (como en protobuf); un tipo equivocado o un mensaje cortado, no.
+- **Autenticación.** Un token Bearer no pasa por CSRF; una cookie de sesión sí, así que un navegador envía `X-CSRF-Token`.
+- **Límite.** Solo lectura. `Update` necesita una máscara de campos porque protobuf no distingue "no enviado" de "cero".
+  gRPC queda fuera: exige HTTP/2 y libmicrohttpd no lo tiene.
 
 - **Números de campo estables.** El snapshot guarda el número asignado a cada columna, por nombre. Una
   columna nueva toma el siguiente número; una borrada queda como `reserved` y su número no se reutiliza.
@@ -348,10 +359,10 @@ worker ── UPDATE ... WHERE id = (SELECT ... FOR UPDATE SKIP LOCKED) ── r
    clientes de API (OAuth2 client credentials), proveedores OIDC en la base con secretos cifrados, la
    documentación de la API en `/_tf/api`, generada desde el registro de rutas, y el panel `/admin`,
    escrito a mano. Sus patrones repetidos están en [Patrones del panel](#patrones-del-panel).
-5. **En curso.** Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), el
+5. **Hecha en lo esencial.** Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), el
    lenguaje de handlers, JSON, base de datos y contratos, y el glosario, según
-   [Generación desde la base](#generación-desde-la-base). Hecho también `forge new app`. Falta: protobuf.
-   De cada tabla saldrá también un `.proto`, servido como
-   Connect unario sobre HTTP/1.1 (binario y proto3-JSON). gRPC queda fuera porque exige HTTP/2, y
-   libmicrohttpd no lo tiene. Es trabajo de build, no un middleware: cambiar el contrato en caliente
-   rompería a los clientes sin aviso.
+   [Generación desde la base](#generación-desde-la-base). Hecho también `forge new app`, `forge dev`, el arranque con `host_t` y
+   [Protobuf y Connect](#protobuf-y-connect-desde-la-base): un `.proto` por entidad y su servidor Connect de lectura
+   (`List` y `Get`, binario y proto3-JSON). Falta: `Create`, `Update` y `Delete` por Connect (piden una máscara de campos).
+   gRPC queda fuera porque exige HTTP/2, y libmicrohttpd no lo tiene. Es trabajo de build, no un middleware: cambiar el
+   contrato en caliente rompería a los clientes sin aviso.

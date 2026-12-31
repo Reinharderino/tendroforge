@@ -9,3 +9,29 @@ message PiezasRow {
            int32 id = 1;
            string gadget_id = 2;  // uuid
 }
+
+// Pide una fila por su clave.
+message GetPiezasRequest {
+  int32 id = 1;
+}
+
+// Una página de filas, con los filtros y la búsqueda de la entidad.
+message ListPiezasRequest {
+  int32 limit = 1;   // tamaño de página; 0 es el de la entidad
+  int32 offset = 2;
+}
+
+message ListPiezasResponse {
+  repeated PiezasRow items = 1;
+  int32 limit = 2;
+  int32 offset = 3;
+  bool has_more = 4;
+}
+
+// Connect unario sobre HTTP/1.1: POST /<paquete>.v1.PiezasService/<método>, en application/proto o application/json.
+service PiezasService {
+  // acceso: público
+  rpc List(ListPiezasRequest) returns (ListPiezasResponse);
+  // acceso: público
+  rpc Get(GetPiezasRequest) returns (PiezasRow);
+}

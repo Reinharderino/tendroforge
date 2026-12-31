@@ -2,6 +2,7 @@
 !> puede estar mal lo rechaza antes forge_entity.
 module forge_entity_code
   use forge_entity_model
+  use forge_proto, only: FILTER_BASE, proto_kind, request_kind, service_name
   use forge_text, only: NL, emit, number_text
   implicit none
   private
@@ -31,11 +32,13 @@ contains
     end select
   end function fortran_type
 
-  subroutine generate(entity, output)
+  !> Con `package`, además de la API REST, el módulo sirve Connect (`List` y `Get`) para lo que la entidad lista o muestra.
+  subroutine generate(entity, output, package)
     type(entity_t), intent(in) :: entity
     character(len=:), allocatable, intent(out) :: output
+    character(len=*), intent(in), optional :: package
     character(len=:), allocatable :: name, key, key_kind, kinds
-    logical :: writes, creates, updates, deletes, shows, lists, finds, transactional, paged
+    logical :: writes, creates, updates, deletes, shows, lists, finds, transactional, paged, connect
     integer :: i, columns
 
     output = ''
@@ -52,6 +55,7 @@ contains
     finds = shows .or. writes .or. entity%hooks(HOOK_DELETE) .or. (deletes .and. allocated(entity%pages))
     transactional = any(entity%hooks(HOOK_CREATE:))
     paged = allocated(entity%pages)
+    connect = present(package) .and. (lists .or. shows)
 
     call put(0, 'module '//name//'_entity')
     kinds = ''
@@ -103,6 +107,7 @@ contains
     if (finds) call put_find()
     if (lists .or. finds) call put_load()
     if (lists .or. shows .or. writes) call put_json()
+    if (connect) call put_connect()
     call put(0, 'end module '//name//'_entity')
 
   contains
@@ -187,6 +192,8 @@ contains
       if (transactional) names = names//', db_begin, db_commit, db_rollback'
       if (entity%audited) names = names//', audit'
       call put(1, 'use tendroforge, only: '//names)
+      if (connect) call put(1, 'use tendroforge, only: connect_decode, connect_fail, connect_add, pb_writer_t, CONTENT_JSON, '// &
+                            'CONTENT_PROTO, pair_list_t, to_text')
     end subroutine put_uses
 
     subroutine put_interfaces()
@@ -249,6 +256,7 @@ contains
         call put_page_route(OP_DELETE, 'get', '/{id}/borrar', 'delete_page', 'Página: confirma el borrado.')
         call put_page_route(OP_DELETE, 'post', '/{id}/borrar', 'delete_submit', 'Página: borra.')
       end if
+      if (connect) call put_connect_routes()
       call put(1, 'end subroutine register_'//name)
       call blank()
     end subroutine put_register
@@ -401,6 +409,194 @@ contains
       call put(1, 'end subroutine fetch_rows')
       call blank()
     end subroutine put_fetch
+
+    ! ---- Connect: la misma lectura que el REST, con otro códec ----
+
+    subroutine put_connect_routes()
+      character(len=:), allocatable :: base
+      base = '/'//package//'.v1.'//service_name(name)//'/'
+      call put_any_route(OP_LIST, 'post', base//'List', 'connect_list', 'Connect: lista '//name//'.')
+      call put_any_route(OP_SHOW, 'post', base//'Get', 'connect_get', 'Connect: muestra una fila de '//name//'.')
+    end subroutine put_connect_routes
+
+    !> Declara los campos de un mensaje de petición para connect_decode.
+    subroutine put_message_fields(names, numbers, kinds, total)
+      character(len=*), intent(in) :: names(:), kinds(:)
+      integer, intent(in) :: numbers(:), total
+      character(len=:), allocatable :: name_list, number_list, kind_list
+      integer :: i, width
+
+      width = 1
+      name_list = ''
+      number_list = ''
+      kind_list = ''
+      do i = 1, total
+        width = max(width, len_trim(names(i)))
+        name_list = join(name_list, "'"//trim(names(i))//"'")
+        number_list = join(number_list, number_text(numbers(i)))
+        kind_list = join(kind_list, "'"//trim(kinds(i))//"'")
+      end do
+      call put(2, 'character(len='//number_text(width)//'), parameter :: field_names('//number_text(total)//') = '// &
+               '[character(len='//number_text(width)//') :: '//name_list//']')
+      call put(2, 'integer, parameter :: field_numbers('//number_text(total)//') = ['//number_list//']')
+      call put(2, 'character(len=6), parameter :: field_kinds('//number_text(total)//') = [character(len=6) :: '//kind_list//']')
+    end subroutine put_message_fields
+
+    subroutine put_connect_list()
+      character(len=64) :: names(columns + 3), kinds(columns + 3)
+      integer :: numbers(columns + 3), total, i
+
+      total = 2
+      names(1:2) = ['limit ', 'offset']
+      kinds(1:2) = 'int32'
+      numbers(1:2) = [1, 2]
+      if (any(entity%searched)) then
+        total = total + 1
+        names(total) = 'q'
+        kinds(total) = 'string'
+        numbers(total) = 3
+      end if
+      do i = 1, columns
+        if (.not. entity%filtered(i)) cycle
+        if (len(request_kind(entity%table%columns(i)%kind)) == 0) cycle
+        total = total + 1
+        names(total) = entity%table%columns(i)%name
+        kinds(total) = request_kind(entity%table%columns(i)%kind)
+        numbers(total) = FILTER_BASE + entity%table%columns(i)%field
+      end do
+
+      call put(1, '!> Connect `List`: el mismo `fetch_rows` del REST, con los filtros que llegan en el mensaje.')
+      call put(1, 'subroutine connect_list(request, response)')
+      call put(2, 'type(request_t), intent(in) :: request')
+      call put(2, 'type(response_t), intent(inout) :: response')
+      call put_message_fields(names, numbers, kinds, total)
+      call put(2, 'type(request_t) :: inner')
+      call put(2, 'type(pair_list_t) :: values')
+      call put(2, 'type(error_t), allocatable :: error')
+      call put(2, 'type(result_t) :: result')
+      call put(2, 'type('//name//'_row_t) :: row')
+      call put(2, 'type(pb_writer_t) :: message')
+      call put(2, 'character(len=:), allocatable :: items')
+      call put(2, 'logical :: binary')
+      call put(2, 'integer :: limit, offset, i')
+      call blank()
+      call put(2, 'call connect_decode(request, field_names, field_numbers, field_kinds, values, binary, error)')
+      call put(2, 'if (.not. allocated(error)) then')
+      call put(3, 'inner = request')
+      call put(3, 'do i = 1, values%count()')
+      call put(4, 'call inner%query%add(values%name_at(i), values%value_at(i))')
+      call put(3, 'end do')
+      call put(3, 'call fetch_rows(inner, result, limit, offset, error)')
+      call put(2, 'end if')
+      call put(2, 'if (allocated(error)) then')
+      call put(3, 'call connect_fail(request, response, error)')
+      call put(3, 'return')
+      call put(2, 'end if')
+      call put(2, 'if (binary) then')
+      call put(3, 'do i = 1, min(result%rows(), limit)')
+      call put(4, 'call load_row(result, i, row)')
+      call put(4, 'call message%message(1, row_proto(row))')
+      call put(3, 'end do')
+      call put(3, 'call message%int32(2, limit)')
+      call put(3, 'call message%int32(3, offset)')
+      call put(3, 'call message%bool(4, result%rows() > limit)')
+      call put(3, 'call response%bytes(CONTENT_PROTO, message%contents())')
+      call put(2, 'else')
+      call put(3, "items = ''")
+      call put(3, 'do i = 1, min(result%rows(), limit)')
+      call put(4, 'call load_row(result, i, row)')
+      call put(4, "if (i > 1) items = items//','")
+      call put(4, 'items = items//row_connect_json(row)')
+      call put(3, 'end do')
+      call put(3, "call response%bytes(CONTENT_JSON, '{""items"":['//items//'],""limit"":'//to_text(limit)// "// &
+               "',""offset"":'//to_text(offset)// "// &
+               "',""has_more"":'//trim(merge('true ', 'false', result%rows() > limit))//'}')")
+      call put(2, 'end if')
+      call put(1, 'end subroutine connect_list')
+      call blank()
+    end subroutine put_connect_list
+
+    subroutine put_connect_get()
+      character(len=64) :: names(1), kinds(1)
+      integer :: numbers(1)
+      character(len=:), allocatable :: key_name
+
+      key_name = entity%table%columns(entity%key)%name
+      names(1) = key_name
+      kinds(1) = request_kind(entity%table%columns(entity%key)%kind)
+      numbers(1) = 1
+      call put(1, '!> Connect `Get`: el mismo `find_row` del REST. La clave llega en el mensaje, no en la URL.')
+      call put(1, 'subroutine connect_get(request, response)')
+      call put(2, 'type(request_t), intent(in) :: request')
+      call put(2, 'type(response_t), intent(inout) :: response')
+      call put_message_fields(names, numbers, kinds, 1)
+      call put(2, 'type(request_t) :: inner')
+      call put(2, 'type(pair_list_t) :: values')
+      call put(2, 'type(error_t), allocatable :: error')
+      call put(2, 'type('//name//'_row_t) :: row')
+      call put_key('key')
+      call put(2, 'logical :: binary')
+      call blank()
+      call put(2, 'call connect_decode(request, field_names, field_numbers, field_kinds, values, binary, error)')
+      call put(2, 'if (.not. allocated(error)) then')
+      call put(3, 'inner = request')
+      call put(3, "if (values%has('"//key_name//"')) call inner%params%add('id', values%get('"//key_name//"'))")
+      call put(3, 'call read_key(inner, key, error)')
+      call put(2, 'end if')
+      call put(2, 'if (.not. allocated(error)) call find_row(key, row, error)')
+      call put(2, 'if (allocated(error)) then')
+      call put(3, 'call connect_fail(request, response, error)')
+      call put(3, 'return')
+      call put(2, 'end if')
+      call put(2, 'if (binary) then')
+      call put(3, 'call response%bytes(CONTENT_PROTO, row_proto(row))')
+      call put(2, 'else')
+      call put(3, 'call response%bytes(CONTENT_JSON, row_connect_json(row))')
+      call put(2, 'end if')
+      call put(1, 'end subroutine connect_get')
+      call blank()
+    end subroutine put_connect_get
+
+    !> La fila en los dos formatos de Connect: protobuf binario y proto3-JSON.
+    subroutine put_connect_codecs()
+      integer :: i
+
+      call put(1, '!> La fila como mensaje protobuf. Un campo sin asignar (NULL) no se escribe.')
+      call put(1, 'function row_proto(row) result(bytes)')
+      call put(2, 'type('//name//'_row_t), intent(in) :: row')
+      call put(2, 'character(len=:), allocatable :: bytes')
+      call put(2, 'type(pb_writer_t) :: message')
+      call blank()
+      do i = 1, columns
+        if (.not. known(i) .or. entity%hidden(i)) cycle
+        call put(2, 'if (allocated(row%'//component(entity%table%columns(i)%name)//')) call message%'// &
+                 proto_kind(entity%table%columns(i)%kind)//'('//number_text(entity%table%columns(i)%field)//', row%'// &
+                 component(entity%table%columns(i)%name)//')')
+      end do
+      call put(2, 'bytes = message%contents()')
+      call put(1, 'end function row_proto')
+      call blank()
+      call put(1, '!> La fila como proto3-JSON: los enteros de 64 bits van como texto y lo que es NULL se omite.')
+      call put(1, 'function row_connect_json(row) result(json)')
+      call put(2, 'type('//name//'_row_t), intent(in) :: row')
+      call put(2, 'character(len=:), allocatable :: json')
+      call blank()
+      call put(2, "json = ''")
+      do i = 1, columns
+        if (.not. known(i) .or. entity%hidden(i)) cycle
+        call put(2, "call connect_add(json, '"//entity%table%columns(i)%name//"', row%"// &
+                 component(entity%table%columns(i)%name)//')')
+      end do
+      call put(2, "json = '{'//json//'}'")
+      call put(1, 'end function row_connect_json')
+      call blank()
+    end subroutine put_connect_codecs
+
+    subroutine put_connect()
+      if (lists) call put_connect_list()
+      if (shows) call put_connect_get()
+      call put_connect_codecs()
+    end subroutine put_connect
 
     subroutine put_show()
       call put_handler('show_row')

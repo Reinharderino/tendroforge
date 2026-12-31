@@ -11,6 +11,8 @@ module categorias_entity
       read_entity_form, static_field, entity_error_page, entity_form, read_filter, ilike, &
       like_pattern, operator(.or.), json_add, read_key, fail, changes_t, json_t, read_field, &
       read_object, set_value, db_insert, db_update, db_delete, audit
+  use tendroforge, only: connect_decode, connect_fail, connect_add, pb_writer_t, CONTENT_JSON, &
+      CONTENT_PROTO, pair_list_t, to_text
   implicit none
   private
   public :: categorias, categorias_t, categorias_row_t, init_categorias, register_categorias
@@ -68,6 +70,10 @@ contains
         summary='Página: confirma el borrado.')
     call app%post('/categorias/{id}/borrar', delete_submit, permission='catalogo.editar', &
         summary='Página: borra.')
+    call app%post('/hola.v1.CategoriasService/List', connect_list, permission='catalogo.ver', &
+        summary='Connect: lista categorias.')
+    call app%post('/hola.v1.CategoriasService/Get', connect_get, permission='catalogo.ver', &
+        summary='Connect: muestra una fila de categorias.')
   end subroutine register_categorias
 
   subroutine list_rows(request, response)
@@ -508,6 +514,111 @@ contains
     call json_add(json, 'nombre', row%nombre)
     json = '{'//json//'}'
   end function row_json
+
+  !> Connect `List`: el mismo `fetch_rows` del REST, con los filtros que llegan en el mensaje.
+  subroutine connect_list(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    character(len=6), parameter :: field_names(3) = [character(len=6) :: 'limit', 'offset', 'q']
+    integer, parameter :: field_numbers(3) = [1, 2, 3]
+    character(len=6), parameter :: field_kinds(3) = [character(len=6) :: 'int32', 'int32', 'string']
+    type(request_t) :: inner
+    type(pair_list_t) :: values
+    type(error_t), allocatable :: error
+    type(result_t) :: result
+    type(categorias_row_t) :: row
+    type(pb_writer_t) :: message
+    character(len=:), allocatable :: items
+    logical :: binary
+    integer :: limit, offset, i
+
+    call connect_decode(request, field_names, field_numbers, field_kinds, values, binary, error)
+    if (.not. allocated(error)) then
+      inner = request
+      do i = 1, values%count()
+        call inner%query%add(values%name_at(i), values%value_at(i))
+      end do
+      call fetch_rows(inner, result, limit, offset, error)
+    end if
+    if (allocated(error)) then
+      call connect_fail(request, response, error)
+      return
+    end if
+    if (binary) then
+      do i = 1, min(result%rows(), limit)
+        call load_row(result, i, row)
+        call message%message(1, row_proto(row))
+      end do
+      call message%int32(2, limit)
+      call message%int32(3, offset)
+      call message%bool(4, result%rows() > limit)
+      call response%bytes(CONTENT_PROTO, message%contents())
+    else
+      items = ''
+      do i = 1, min(result%rows(), limit)
+        call load_row(result, i, row)
+        if (i > 1) items = items//','
+        items = items//row_connect_json(row)
+      end do
+      call response%bytes(CONTENT_JSON, '{"items":['//items//'],"limit":'//to_text(limit)// &
+          ',"offset":'//to_text(offset)// ',"has_more":'//trim(merge('true ', 'false', &
+          result%rows() > limit))//'}')
+    end if
+  end subroutine connect_list
+
+  !> Connect `Get`: el mismo `find_row` del REST. La clave llega en el mensaje, no en la URL.
+  subroutine connect_get(request, response)
+    type(request_t), intent(in) :: request
+    type(response_t), intent(inout) :: response
+    character(len=2), parameter :: field_names(1) = [character(len=2) :: 'id']
+    integer, parameter :: field_numbers(1) = [1]
+    character(len=6), parameter :: field_kinds(1) = [character(len=6) :: 'int64']
+    type(request_t) :: inner
+    type(pair_list_t) :: values
+    type(error_t), allocatable :: error
+    type(categorias_row_t) :: row
+    integer(int64) :: key
+    logical :: binary
+
+    call connect_decode(request, field_names, field_numbers, field_kinds, values, binary, error)
+    if (.not. allocated(error)) then
+      inner = request
+      if (values%has('id')) call inner%params%add('id', values%get('id'))
+      call read_key(inner, key, error)
+    end if
+    if (.not. allocated(error)) call find_row(key, row, error)
+    if (allocated(error)) then
+      call connect_fail(request, response, error)
+      return
+    end if
+    if (binary) then
+      call response%bytes(CONTENT_PROTO, row_proto(row))
+    else
+      call response%bytes(CONTENT_JSON, row_connect_json(row))
+    end if
+  end subroutine connect_get
+
+  !> La fila como mensaje protobuf. Un campo sin asignar (NULL) no se escribe.
+  function row_proto(row) result(bytes)
+    type(categorias_row_t), intent(in) :: row
+    character(len=:), allocatable :: bytes
+    type(pb_writer_t) :: message
+
+    if (allocated(row%id)) call message%int64(1, row%id)
+    if (allocated(row%nombre)) call message%string(2, row%nombre)
+    bytes = message%contents()
+  end function row_proto
+
+  !> La fila como proto3-JSON: los enteros de 64 bits van como texto y lo que es NULL se omite.
+  function row_connect_json(row) result(json)
+    type(categorias_row_t), intent(in) :: row
+    character(len=:), allocatable :: json
+
+    json = ''
+    call connect_add(json, 'id', row%id)
+    call connect_add(json, 'nombre', row%nombre)
+    json = '{'//json//'}'
+  end function row_connect_json
 
 end module categorias_entity
 # 15 "categorias.f90f"

@@ -28,3 +28,35 @@ message GadgetsRow {
   optional string d = 19;
   optional string e = 20;
 }
+
+// Pide una fila por su clave.
+message GetGadgetsRequest {
+  string id = 1;
+}
+
+// Una página de filas, con los filtros y la búsqueda de la entidad.
+message ListGadgetsRequest {
+  int32 limit = 1;   // tamaño de página; 0 es el de la entidad
+  int32 offset = 2;
+  optional string q = 3;  // busca en: name, column
+  optional string name = 5;  // filtro por igualdad
+  optional int32 init = 6;  // filtro por igualdad
+  optional double peso = 8;  // filtro por igualdad
+  optional bool activo = 13;  // filtro por igualdad
+  optional int64 grande = 14;  // filtro por igualdad
+}
+
+message ListGadgetsResponse {
+  repeated GadgetsRow items = 1;
+  int32 limit = 2;
+  int32 offset = 3;
+  bool has_more = 4;
+}
+
+// Connect unario sobre HTTP/1.1: POST /<paquete>.v1.GadgetsService/<método>, en application/proto o application/json.
+service GadgetsService {
+  // acceso: público
+  rpc List(ListGadgetsRequest) returns (ListGadgetsResponse);
+  // acceso: permission=AUTHENTICATED
+  rpc Get(GetGadgetsRequest) returns (GadgetsRow);
+}

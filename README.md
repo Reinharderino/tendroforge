@@ -477,6 +477,40 @@ fpm run forge -- build ../..                  # .f90f + snapshot -> .f90 (no nec
 completo está en `examples/hola/src/catalog`, y **cada palabra del lenguaje, en el
 [glosario](docs/GLOSARIO.md)**.
 
+### Servidor Connect para clientes tipados
+
+De cada `entity` que lista o muestra, `forge build` escribe también un `.proto` con su servicio (`List` y `Get`), y el servidor lo
+sirve con [Connect](https://connectrpc.com/docs/protocol) unario sobre HTTP/1.1, en protobuf binario o en proto3-JSON. Un cliente
+generado con `buf`, connect-es o connect-go lo habla tal cual; no hay `protoc` ni plugin en el servidor.
+
+```sh
+# El .proto de cada entidad queda junto a su .f90f (examples/hola/src/catalog/productos.proto):
+buf generate examples/hola/src/catalog
+
+# Sin cliente generado, el mismo servicio responde a curl en JSON:
+curl -s https://app.example.com/hola.v1.ProductosService/List \
+  -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' \
+  -d '{"limit": 10, "activo": true, "q": "café"}'
+curl -s https://app.example.com/hola.v1.ProductosService/Get \
+  -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' -d '{"id": "7"}'
+```
+
+- **Misma lógica que el REST.** Connect reutiliza `fetch_rows` y `find_row`, así que los permisos de cada operación, los filtros,
+  la búsqueda, el orden y la paginación son los mismos, y no hay dos lugares donde mantener una regla. Solo cambia el códec.
+- **Formatos.** `application/proto` (binario) o `application/json` (proto3-JSON); la respuesta usa el mismo que la petición. Los
+  enteros de 64 bits viajan como texto en JSON (un número JSON pierde precisión pasados 2^53), un `NULL` se omite, y los campos
+  conservan el nombre de la columna. Un campo que el servidor no conoce se ignora, como en protobuf.
+- **Errores.** Siempre JSON, con el código y el estado de Connect: `{"code": "not_found", "message": "..."}` con 404,
+  `invalid_argument` con 400, `unauthenticated` con 401, `permission_denied` con 403, `unavailable` con 503. Un tipo de contenido
+  distinto responde 415 con `Accept-Post`.
+- **Autenticación.** Un cliente de servicio usa un token Bearer (`/oauth/token`, ver [Clientes de API](#usuarios-y-sesiones)) y no
+  necesita CSRF. Un navegador con la cookie de sesión debe además enviar `X-CSRF-Token`, como en cualquier `POST`.
+- **Números de campo estables.** La fila usa los del snapshot; los filtros de `List` se numeran `3 + el número de campo de su
+  columna`, así que agregar un filtro no renumera los demás.
+- **Lo que no hay todavía:** `Create`, `Update` y `Delete`. Una actualización parcial pide una máscara de campos (protobuf no
+  distingue "no enviado" de "cero" sin ella), y eso merece su propio diseño. Las escrituras siguen siendo REST. gRPC queda fuera:
+  exige HTTP/2.
+
 ### Consultas con lambdas (`.f90f`)
 
 En un archivo `.f90f` las consultas se escriben al estilo LINQ, y `forge build` genera el `.f90` de

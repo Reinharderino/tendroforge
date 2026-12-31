@@ -1,6 +1,6 @@
 !> El código que genera `forge build`, contra PostgreSQL (DATABASE_URL) y por HTTP, sin sockets.
 program test_generated
-  use, intrinsic :: iso_fortran_env, only: int64
+  use, intrinsic :: iso_fortran_env, only: int64, real64
   use checks, only: check, check_text, finish
   use gadgets_entity, only: register_gadgets
   use piezas_entity, only: register_piezas
@@ -12,6 +12,7 @@ program test_generated
   use tendroforge_http, only: new_request, request_t, response_t
   use tendroforge_json, only: json_parse, json_t
   use tendroforge_pages, only: set_page_layout
+  use tendroforge_protobuf, only: pb_reader_t, pb_writer_t
   implicit none
 
   character(len=*), parameter :: SCHEMA = 'tf_generated_test'
@@ -27,6 +28,7 @@ program test_generated
   call test_pages()
   call test_page_forms()
   call test_page_layout()
+  call test_connect()
   call finish()
 
 contains
@@ -373,6 +375,285 @@ contains
     call expect('con demasiadas opciones pide el identificador', 'GET', '/ver/piezas/nuevo', 200, &
                 fragment='<input type="text" name="gadget_id"')
   end subroutine test_page_forms
+
+  ! ---- Connect: lo mismo que el REST, con otro códec ----
+
+  !> POST a un método Connect de gadgets, en el formato `media`. Con `permissions` la petición lleva sesión.
+  subroutine rpc(method, media, body, response, permissions)
+    character(len=*), intent(in) :: method, media, body
+    type(response_t), intent(out) :: response
+    character(len=*), intent(in), optional :: permissions
+    type(request_t) :: request
+
+    request = new_request('POST', '/tendroforge.v1.GadgetsService/'//method, body)
+    call request%add_header('Content-Type', media)
+    request%id = 'prueba'
+    if (present(permissions)) then
+      request%user_id = user
+      request%permissions = permissions
+    end if
+    call app%handle(request, response)
+  end subroutine rpc
+
+  subroutine test_connect()
+    type(response_t) :: response
+    type(json_t) :: json
+    type(error_t), allocatable :: error
+    type(pb_writer_t) :: message
+    character(len=:), allocatable :: id, names
+    integer :: i
+    logical :: truth
+
+    call db_execute('delete from piezas', error=error)
+    call db_execute('delete from gadgets', error=error)
+    id = created('{"name":"beta","nivel":1,"activo":true,"peso":2.5}')
+    id = created('{"name":"alfa","nivel":1,"activo":true}')
+    id = created('{"name":"100%","nivel":5,"activo":false,"column":"zz"}')
+    id = created('{"name":"ñandú","init":21,"column":"ñññ","peso":0.1,"alto":1.5,"nivel":3,"fecha":"2026-12-30",'// &
+                 '"hecho_en":"2026-12-30T13:09:00","activo":false,"grande":9007199254740993,"precio":"10.50"}')
+
+    ! -- JSON: List
+    call rpc('List', 'application/json', '{}', response)
+    call check('List JSON responde 200 en JSON | '//response%body, response%status == 200 .and. &
+               response%content_type == 'application/json')
+    call json_parse(response%body, json, error)
+    call check('List JSON es JSON válido', .not. allocated(error))
+    call json%get_int('/limit', i, error)
+    call check('trae el tamaño de página de la entidad (2)', i == 2 .and. json%count('/items') == 2)
+    call json%get_logical('/has_more', truth, error)
+    call check('y avisa que hay más', truth)
+    call check_connect_order('{"limit": 4}', '', 400)
+    call check_connect_order('{"limit": 3}', '100% ñandú alfa ', 200)
+    call check_connect_order('{"limit": "3", "offset": "3"}', 'beta ', 200)
+    call check_connect_order('{"limit": 3, "activo": true}', 'alfa beta ', 200)
+    call check_connect_order('{"limit": 3, "activo": false}', '100% ñandú ', 200)
+    call check_connect_order('{"q": "ALF"}', 'alfa ', 200)
+    call check_connect_order('{"limit": 3, "grande": "9007199254740993"}', 'ñandú ', 200)
+    call check_connect_order('{"limit": 3, "grande": 5}', '', 200)
+    call check_connect_order('{"limit": 3, "peso": 2.5}', 'beta ', 200)
+    call check_connect_order('{"limit": 3, "name": "beta"}', 'beta ', 200)
+    call check_connect_order('{"limit": 3, "init": 21}', 'ñandú ', 200)
+    call check_connect_order('', '100% ñandú ', 200)
+
+    ! -- Mismos resultados que el REST
+    call send('GET', '/gadgets?limit=3&activo=true', response)
+    names = ordered_names(response%body)
+    call rpc('List', 'application/json', '{"limit": 3, "activo": true}', response)
+    call check_text('List JSON devuelve lo mismo que el REST', ordered_names(response%body), names)
+
+    ! -- JSON: Get, con las reglas de proto3-JSON
+    call rpc('List', 'application/json', '{"q": "ñandú"}', response)
+    call json_parse(response%body, json, error)
+    call json%get_text('/items/0/id', id, error)
+    call rpc('Get', 'application/json', '{"id": "'//id//'"}', response, permissions=' ')
+    call check('Get JSON | '//response%body, response%status == 200 .and. response%content_type == 'application/json')
+    call check('un int64 va como texto', index(response%body, '"grande":"9007199254740993"') > 0)
+    call check('un real va como número', index(response%body, '"peso":0.1') > 0)
+    call check('un entero de 32 bits va como número', index(response%body, '"init":21') > 0)
+    call check('un booleano', index(response%body, '"activo":false') > 0)
+    call check('un decimal va como texto exacto', index(response%body, '"precio":"10.50"') > 0)
+    call check('un texto con acentos', index(response%body, '"name":"ñandú"') > 0)
+    call check('un NULL se omite, no se escribe null', index(response%body, 'null') == 0 .and. index(response%body, '"a"') == 0)
+    call check('lo oculto no aparece', index(response%body, 'datos') == 0)
+
+    ! -- Binario: Get
+    message = pb_writer_t()
+    call message%string(1, id)
+    call rpc('Get', 'application/proto', message%contents(), response, permissions=' ')
+    call check('Get binario responde 200 en application/proto', response%status == 200 .and. &
+               response%content_type == 'application/proto')
+    call check_row_message(response%body, id)
+
+    ! -- Binario: List, con un filtro de booleano explícito (false también cuenta)
+    message = pb_writer_t()
+    call message%int32(1, 3)
+    call message%bool(13, .false.)
+    call rpc('List', 'application/proto', message%contents(), response)
+    call check_list_message(response%body, 2, 3, .false.)
+    message = pb_writer_t()
+    call message%int32(1, 1)
+    call rpc('List', 'application/proto', message%contents(), response)
+    call check_list_message(response%body, 1, 1, .true.)
+
+    ! -- Errores en el formato de Connect
+    call rpc('Get', 'application/json', '{"id": "00000000-0000-0000-0000-000000000000"}', response, permissions=' ')
+    call check('Get de una fila ausente: 404 not_found | '//response%body, response%status == 404 .and. &
+               index(response%body, '"code":"not_found"') > 0 .and. response%content_type == 'application/json')
+    call rpc('Get', 'application/json', '{}', response, permissions=' ')
+    call check('Get sin clave: 404', response%status == 404)
+    call rpc('Get', 'application/proto', '', response, permissions=' ')
+    call check('Get binario sin clave: 404', response%status == 404 .and. index(response%body, 'not_found') > 0)
+    call rpc('Get', 'application/json', '{"id": "'//id//'"}', response)
+    call check('Get sin sesión: 401', response%status == 401)
+    call rpc('List', 'application/json', '{"limit": 99}', response)
+    call check('límite excesivo: 400 invalid_argument | '//response%body, response%status == 400 .and. &
+               index(response%body, 'invalid_argument') > 0 .and. index(response%body, 'entre 1 y 3') > 0)
+    call rpc('List', 'application/json', '{"activo": "si"}', response)
+    call check('un filtro que no es booleano: 400', response%status == 400 .and. index(response%body, 'invalid_argument') > 0)
+    call rpc('List', 'application/json', '{"limit": ', response)
+    call check('JSON roto: 400', response%status == 400 .and. index(response%body, 'invalid_argument') > 0)
+    call rpc('List', 'application/proto', char(8)//char(150), response)
+    call check('protobuf cortado: 400', response%status == 400 .and. index(response%body, 'invalid_argument') > 0)
+    call rpc('List', 'text/plain', '{}', response)
+    call check('otro tipo de contenido: 415 con Accept-Post', response%status == 415 .and. &
+               index(response%headers%get('Accept-Post'), 'application/proto') > 0)
+    call send('GET', '/tendroforge.v1.GadgetsService/List', response)
+    call check('un GET no es una llamada Connect: 405', response%status == 405)
+    call rpc('Create', 'application/json', '{}', response)
+    call check('lo que no se ofrece, no existe', response%status == 404 .or. response%status == 405)
+  end subroutine test_connect
+
+  subroutine check_connect_order(body, expected, status)
+    character(len=*), intent(in) :: body, expected
+    integer, intent(in) :: status
+    type(response_t) :: response
+
+    call rpc('List', 'application/json', body, response)
+    call check('List '//body//' -> '//itoa(status)//' | '//response%body, response%status == status)
+    if (status == 200) call check_text('List '//body, ordered_names(response%body), expected)
+  end subroutine check_connect_order
+
+  !> Los `name` de `items`, en orden y separados por espacio.
+  function ordered_names(body) result(names)
+    character(len=*), intent(in) :: body
+    character(len=:), allocatable :: names, name
+    type(json_t) :: json
+    type(error_t), allocatable :: error
+    integer :: i
+
+    names = ''
+    call json_parse(body, json, error)
+    if (allocated(error)) then
+      names = 'JSON inválido'
+      return
+    end if
+    do i = 0, json%count('/items') - 1
+      call json%get_text('/items/'//achar(48 + i)//'/name', name, error)
+      names = names//name//' '
+    end do
+  end function ordered_names
+
+  function itoa(number) result(text)
+    integer, intent(in) :: number
+    character(len=:), allocatable :: text
+    character(len=12) :: buffer
+    write (buffer, '(i0)') number
+    text = trim(buffer)
+  end function itoa
+
+  !> Decodifica a mano una `GadgetsRow` binaria y comprueba cada tipo contra lo que se creó. Es un lector independiente del
+  !> servidor: si el servidor y yo coincidimos, coincide con la especificación de protobuf.
+  subroutine check_row_message(bytes, id)
+    character(len=*), intent(in) :: bytes, id
+    type(pb_reader_t) :: reader, stamp
+    character(len=:), allocatable :: text, inner
+    integer(int64) :: whole, seconds
+    real(real64) :: fraction
+    integer :: number, wire, inner_number, inner_wire
+    logical :: ok, ok_inner, saw_stamp, saw_id, saw_grande, saw_peso, saw_nulls
+
+    saw_stamp = .false.
+    saw_id = .false.
+    saw_grande = .false.
+    saw_peso = .false.
+    saw_nulls = .false.
+    seconds = 0
+    call reader%init(bytes)
+    do
+      call reader%next(number, wire, ok)
+      if (.not. ok) exit
+      select case (number)
+      case (1)
+        call reader%read_bytes(text, ok)
+        saw_id = text == id
+      case (2)
+        call reader%read_bytes(text, ok)
+        call check_text('binario: name', text, 'ñandú')
+      case (3)
+        call reader%read_varint(whole, ok)
+        call check('binario: init (int32) = 21', whole == 21)
+      case (5)
+        call reader%read_double(fraction, ok)
+        saw_peso = abs(fraction - 0.1_real64) < 1.0e-12_real64
+      case (9)
+        call reader%read_bytes(inner, ok)
+        call stamp%init(inner)
+        do
+          call stamp%next(inner_number, inner_wire, ok_inner)
+          if (.not. ok_inner) exit
+          if (inner_number == 1) then
+            call stamp%read_varint(seconds, ok_inner)
+            saw_stamp = .true.
+          else
+            call stamp%skip(inner_wire, ok_inner)
+          end if
+        end do
+      case (10)
+        call reader%read_varint(whole, ok)
+        call check('binario: activo = false, escrito aunque sea el valor por defecto', whole == 0)
+      case (11)
+        call reader%read_varint(whole, ok)
+        saw_grande = whole == 9007199254740993_int64
+      case (12)
+        call reader%read_bytes(text, ok)
+        call check_text('binario: precio', text, '10.50')
+      case (14)
+        call reader%read_varint(whole, ok)
+        call check('binario: duplicado = 42', whole == 42)
+      case (15, 16, 17, 18, 19, 20)
+        saw_nulls = .true.            ! campos que son NULL no deben escribirse
+        call reader%skip(wire, ok)
+      case default
+        call reader%skip(wire, ok)
+      end select
+      if (.not. ok) exit
+    end do
+    call check('binario: el id', saw_id)
+    call check('binario: un bigint no pierde cifras', saw_grande)
+    call check('binario: un double', saw_peso)
+    call check('binario: el timestamp (segundos desde 1970)', saw_stamp .and. seconds == 1798636140_int64)
+    call check('binario: los NULL no se escriben', .not. saw_nulls)
+    call check('binario: el mensaje se leyó entero', reader%at_end())
+  end subroutine check_row_message
+
+  !> Una `ListGadgetsResponse`: cuántas filas, el tamaño de página, y si hay más.
+  subroutine check_list_message(bytes, rows, page, more)
+    character(len=*), intent(in) :: bytes
+    integer, intent(in) :: rows, page
+    logical, intent(in) :: more
+    type(pb_reader_t) :: reader
+    character(len=:), allocatable :: item
+    integer(int64) :: whole
+    integer :: number, wire, found, got_limit
+    logical :: ok, got_more
+
+    found = 0
+    got_limit = -1
+    got_more = .false.
+    call reader%init(bytes)
+    do
+      call reader%next(number, wire, ok)
+      if (.not. ok) exit
+      select case (number)
+      case (1)
+        call reader%read_bytes(item, ok)
+        found = found + 1
+      case (2)
+        call reader%read_varint(whole, ok)
+        got_limit = int(whole)
+      case (4)
+        call reader%read_varint(whole, ok)
+        got_more = whole /= 0
+      case default
+        call reader%skip(wire, ok)
+      end select
+      if (.not. ok) exit
+    end do
+    call check('binario List: '//itoa(rows)//' filas', found == rows)
+    call check('binario List: tamaño de página '//itoa(page), got_limit == page)
+    call check('binario List: has_more', got_more .eqv. more)
+    call check('binario List: mensaje entero', reader%at_end())
+  end subroutine check_list_message
 
   subroutine test_page_layout()
     call set_page_layout(own_layout)

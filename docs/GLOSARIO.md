@@ -1251,6 +1251,8 @@ De `entity productos` en `productos.f90f` sale `productos.f90`, con el módulo `
 | `productos_t` | Tipo de la tabla, con sus columnas |
 | `productos_row_t` | Tipo de una fila |
 | `productos_validate`, `productos_before_create`... | Interfaces de los ganchos declarados |
+| `connect_list`, `connect_get` | Los handlers Connect (`List` y `Get`), que reutilizan `fetch_rows` y `find_row`; no se llaman a mano |
+| `row_proto`, `row_connect_json` | La fila en protobuf binario y en proto3-JSON |
 
 Una columna llamada `init` o `column` lleva un guion bajo en Fortran (`row%init_`), porque `table_t` ya usa esos nombres. En
 JSON y en SQL conserva el suyo.
@@ -1261,6 +1263,9 @@ la API expone (las `hidden` no salen), para que un cliente genere su código con
 del snapshot, así que cambiar la tabla no rompe a los clientes ya compilados: una columna borrada queda `reserved`. El
 paquete es el `name` del `fpm.toml` más cercano, con `.v1`. `forge build --check` lo comprueba como al resto de lo generado.
 
+Si la entidad lista o muestra, el `.proto` trae además `Get<Tabla>Request`, `List<Tabla>Request`, `List<Tabla>Response` y el servicio
+`<Tabla>Service` con `rpc List` y `rpc Get`, y el módulo generado los sirve como Connect en `POST /<paquete>.v1.<Tabla>Service/<método>`,
+con el permiso de `list` y de `show`. Ver [Servidor Connect](../README.md#servidor-connect-para-clientes-tipados).
 ## La API que resulta
 
 `list` responde:

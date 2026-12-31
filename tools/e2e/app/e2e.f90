@@ -11,6 +11,10 @@ program e2e
                          server_t, shutdown_write, signal_process, SIGNAL_CONT, SIGNAL_KILL, SIGNAL_STOP, SIGNAL_TERM, sleep_ms, &
                          start_server, now_ms, wait_listening
   use tendroforge_app, only: app_t
+  use tendroforge_api_clients, only: assign_client_role, create_api_client
+  use tendroforge_auth, only: assign_role, create_user, define_role, grant_permission
+  use tendroforge_crypto, only: base64url_encode
+  use tendroforge_protobuf, only: pb_reader_t, pb_writer_t
   use tendroforge_config, only: config_t, load_config
   use tendroforge_database, only: db_disconnect, db_execute, db_query, result_t, use_database
   use tendroforge_error, only: error_t
@@ -42,6 +46,7 @@ program e2e
   call test_cors()
   call test_database()
   call test_jobs()
+  call test_connect_wire()
   call test_migrations()
   call test_auth()
   call test_startup_errors()
@@ -399,6 +404,156 @@ contains
     finish = start + index(output(start:), ',') - 2
     pid = output(start:finish)
   end function pid_of_line
+
+  ! ---- Connect por el cable ----
+
+  !> Un cliente Connect contra el binario real: lo que el `app%handle` de las pruebas unitarias no cubre es el cuerpo binario
+  !> (con bytes nulos y bytes de UTF-8) atravesando libmicrohttpd y la capa C, y las dos formas de autenticarse.
+  subroutine test_connect_wire()
+    character(len=*), parameter :: PASSWORD = 'una contraseña larga de verdad'
+    character(len=*), parameter :: PATH = '/hola.v1.CategoriasService/'
+    type(server_t) :: server
+    type(reply_t) :: reply
+    type(pb_writer_t) :: message
+    type(error_t), allocatable :: error
+    character(len=:), allocatable :: url, cookie, csrf, client_id, secret, token, session, bearer, first, standard
+    integer(int64) :: user_id, client_record, key
+    integer :: items, i
+
+    if (len(database_url) == 0) then
+      call check('Connect necesita DATABASE_URL', .false.)
+      return
+    end if
+    url = isolated_database('tf_e2e_connect')
+    server = start_server(binary, 'DATABASE_URL='//url//NL//'WORKERS=1'//NL//'JOB_WORKERS=0')
+    call connect_to(url)
+    call run_sql('CREATE TABLE categorias (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, nombre varchar(60) NOT NULL)')
+    call run_sql('INSERT INTO categorias (nombre) VALUES (''Ñandú'' ), (''Bebidas''), (''Zapatos'')')
+    call create_user('conectada@example.com', PASSWORD, user_id, error)
+    call define_role('lector', error)
+    call grant_permission('lector', 'catalogo.ver', error)
+    call assign_role(user_id, 'lector', error)
+
+    reply = request(server%port, 'POST', '/api/session', '{"email": "conectada@example.com", "password": "'//PASSWORD//'"}', &
+                    JSON_TYPE)
+    cookie = session_cookie(reply)
+    reply = request(server%port, 'GET', '/api/me', headers='Cookie: '//cookie)
+    csrf = json_text(reply%body, '/csrf')
+    session = 'Cookie: '//cookie//NL//'X-CSRF-Token: '//csrf
+
+    ! -- JSON, con sesión
+    reply = request(server%port, 'POST', PATH//'List', '{"limit": 2}', JSON_TYPE//NL//session)
+    call check('Connect JSON: List responde 200 | '//reply%body, reply%status == 200 .and. &
+               header_of(reply, 'Content-Type') == 'application/json')
+    call check('Connect JSON: dos filas y más páginas', json_int(reply%body, '/limit') == 2 .and. &
+               contains_text(reply%body, '"has_more":true') .and. contains_text(reply%body, '"nombre":"Bebidas"'), reply%body)
+    reply = request(server%port, 'POST', PATH//'List', '{}', JSON_TYPE)
+    call check('Connect: sin sesión, 401', reply%status == 401)
+    reply = request(server%port, 'POST', PATH//'List', '{}', JSON_TYPE//NL//'Cookie: '//cookie)
+    call check('Connect: con cookie pero sin token CSRF, 403 (una sesión es de navegador)', reply%status == 403)
+
+    ! -- Binario con un cero explícito (offset = 0 es el byte 00) y UTF-8 en la respuesta
+    message = pb_writer_t()
+    call message%int32(1, 5)
+    call message%int32(2, 0)
+    reply = request(server%port, 'POST', PATH//'List', message%contents(), 'Content-Type: application/proto'//NL//session)
+    call check('Connect binario: List responde 200 en application/proto', reply%status == 200 .and. &
+               header_of(reply, 'Content-Type') == 'application/proto')
+    call read_list(reply%body, items, first, key)
+    call check('Connect binario: tres filas, en orden, y el cuerpo con ceros llegó entero', items == 3 .and. &
+               first == 'Bebidas', first)
+    call check('Connect binario: una fila con la clave', key > 0)
+
+    message = pb_writer_t()
+    call message%int64(1, key)
+    reply = request(server%port, 'POST', PATH//'Get', message%contents(), 'Content-Type: application/proto'//NL//session)
+    call check('Connect binario: Get', reply%status == 200 .and. contains_text(reply%body, 'Bebidas'), reply%body)
+    message = pb_writer_t()
+    call message%string(3, 'Ñand')
+    reply = request(server%port, 'POST', PATH//'List', message%contents(), 'Content-Type: application/proto'//NL//session)
+    call read_list(reply%body, items, first, key)
+    call check('Connect binario: q con UTF-8 en la petición, y UTF-8 en la respuesta', items == 1 .and. first == 'Ñandú', first)
+
+    ! -- Un cliente de servicio: token Bearer, sin CSRF
+    call create_api_client('conector', client_id, secret, client_record, error)
+    call assign_client_role(client_record, 'lector', error)
+    standard = base64url_encode(client_id//':'//secret)
+    do i = 1, len(standard)
+      if (standard(i:i) == '-') standard(i:i) = '+'
+      if (standard(i:i) == '_') standard(i:i) = '/'
+    end do
+    standard = standard//repeat('=', mod(4 - mod(len(standard), 4), 4))
+    reply = request(server%port, 'POST', '/oauth/token', 'grant_type=client_credentials', &
+                    FORM//NL//'Authorization: Basic '//standard)
+    token = json_text(reply%body, '/access_token')
+    call check('el cliente de API obtiene un token', reply%status == 200 .and. len(token) > 20, reply%body)
+    bearer = 'Authorization: Bearer '//token
+    reply = request(server%port, 'POST', PATH//'List', '{"limit": 1}', JSON_TYPE//NL//bearer)
+    call check('Connect con Bearer: 200 sin token CSRF', reply%status == 200 .and. contains_text(reply%body, '"items"'), reply%body)
+
+    ! -- Errores por el cable
+    reply = request(server%port, 'POST', PATH//'Get', '{"id": "9999999"}', JSON_TYPE//NL//bearer)
+    call check('Connect: fila ausente, 404 not_found', reply%status == 404 .and. json_text(reply%body, '/code') == 'not_found', &
+               reply%body)
+    reply = request(server%port, 'POST', PATH//'List', char(8)//char(150), 'Content-Type: application/proto'//NL//bearer)
+    call check('Connect: protobuf cortado, 400 invalid_argument', reply%status == 400 .and. &
+               json_text(reply%body, '/code') == 'invalid_argument', reply%body)
+    reply = request(server%port, 'POST', PATH//'List', '{}', 'Content-Type: text/plain'//NL//bearer)
+    call check('Connect: tipo de contenido no admitido, 415', reply%status == 415 .and. &
+               contains_text(header_of(reply, 'Accept-Post'), 'application/proto'))
+    reply = request(server%port, 'GET', PATH//'List', headers=bearer)
+    call check('Connect: un GET no es una llamada, 405', reply%status == 405)
+    reply = request(server%port, 'POST', PATH//'Update', '{}', JSON_TYPE//NL//bearer)
+    call check('Connect: lo que no se ofrece no existe', reply%status == 404 .or. reply%status == 405)
+    call server%stop()
+    call db_disconnect()
+  end subroutine test_connect_wire
+
+  !> Cuenta las filas de una `ListCategoriasResponse` y devuelve el nombre y la clave de la primera.
+  subroutine read_list(bytes, items, first_name, first_key)
+    character(len=*), intent(in) :: bytes
+    integer, intent(out) :: items
+    character(len=:), allocatable, intent(out) :: first_name
+    integer(int64), intent(out) :: first_key
+    type(pb_reader_t) :: reader, row
+    character(len=:), allocatable :: item, text
+    integer(int64) :: value
+    integer :: number, wire, inner, inner_wire
+    logical :: ok, ok_row
+
+    items = 0
+    first_name = ''
+    first_key = 0
+    call reader%init(bytes)
+    do
+      call reader%next(number, wire, ok)
+      if (.not. ok) exit
+      if (number /= 1) then
+        call reader%skip(wire, ok)
+        if (.not. ok) exit
+        cycle
+      end if
+      call reader%read_bytes(item, ok)
+      if (.not. ok) exit
+      items = items + 1
+      if (items > 1) cycle
+      call row%init(item)
+      do
+        call row%next(inner, inner_wire, ok_row)
+        if (.not. ok_row) exit
+        if (inner == 1) then
+          call row%read_varint(value, ok_row)
+          first_key = value
+        else if (inner == 2) then
+          call row%read_bytes(text, ok_row)
+          first_name = text
+        else
+          call row%skip(inner_wire, ok_row)
+        end if
+        if (.not. ok_row) exit
+      end do
+    end do
+  end subroutine read_list
 
   ! ---- Peticiones ----
 

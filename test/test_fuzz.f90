@@ -10,12 +10,14 @@ program test_fuzz
   use, intrinsic :: iso_fortran_env, only: int64, real64
   use, intrinsic :: ieee_arithmetic, only: ieee_quiet_nan, ieee_positive_inf, ieee_value
   use fuzz_support, only: SYNTAX, escape, iterations_from_env, mutate, rng_t, seed_from_env
+  use tendroforge_connect, only: connect_decode
   use tendroforge_crypto, only: base64url_decode, base64url_encode
   use tendroforge_error, only: error_t
   use tendroforge_http, only: new_request, request_t
   use tendroforge_json, only: MAX_DEPTH, json_member, json_new, json_parse, json_t, json_value_t, to_json
   use tendroforge_pairs, only: pair_list_t
-  use tendroforge_text, only: is_valid_utf8
+  use tendroforge_protobuf, only: pb_writer_t
+  use tendroforge_text, only: is_valid_utf8, json_string, real_text
   use tendroforge_url, only: parse_form, percent_decode, percent_encode
   implicit none
 
@@ -32,6 +34,7 @@ program test_fuzz
   call fuzz_form()
   call fuzz_cookie()
   call fuzz_base64()
+  call fuzz_connect()
   call check_contract()
   write (*, '(i0,a,i0,a)') passed, ' correctas, ', failed, ' fallidas'
   if (failed > 0) error stop 1
@@ -323,6 +326,97 @@ contains
       call record('basura no rompe base64url_decode', .true., 'base64', i, noise)
     end do
   end subroutine fuzz_base64
+
+  ! ---- Connect: el mensaje de entrada, en binario y en JSON ----
+
+  subroutine fuzz_connect()
+    character(len=*), parameter :: NAMES(6) = [character(len=10) :: 'limit', 'offset', 'q', 'categoria', 'activo', 'peso']
+    integer, parameter :: NUMBERS(6) = [1, 2, 3, 4, 5, 6]
+    character(len=*), parameter :: KINDS(6) = [character(len=6) :: 'int32', 'int32', 'string', 'int64', 'bool', 'double']
+    type(rng_t) :: rng
+    type(pb_writer_t) :: message
+    type(pair_list_t) :: values
+    type(error_t), allocatable :: error
+    character(len=:), allocatable :: text, binary_body, json_body, mutated
+    integer(int64) :: big
+    real(real64) :: fraction
+    integer :: limit, offset, i
+    logical :: flag, binary
+
+    call rng%seed(seed + 6)
+    do i = 1, iterations
+      limit = rng%below(2000000) - 1000000
+      offset = rng%below(2000000) - 1000000
+      text = random_text(rng, 24)
+      big = rng%next()
+      flag = rng%below(2) == 0
+      fraction = real(rng%below(2000000) - 1000000, real64)/100.0_real64
+
+      message = pb_writer_t()
+      call message%int32(1, limit)
+      call message%int32(2, offset)
+      call message%string(3, text)
+      call message%int64(4, big)
+      call message%bool(5, flag)
+      call message%double(6, fraction)
+      binary_body = message%contents()
+      json_body = '{"limit": '//itoa(int(limit, int64))//', "offset": "'//itoa(int(offset, int64))//'", '// &
+                  '"q": '//json_string(text)//', "categoria": "'//itoa(big)//'", '// &
+                  '"activo": '//trim(merge('true ', 'false', flag))//', "peso": '//real_text(fraction)//'}'
+
+      call decode('application/proto', binary_body, NAMES, NUMBERS, KINDS, values, binary, error)
+      call record('connect binario válido se lee', .not. allocated(error) .and. binary, 'connect', i, binary_body)
+      if (.not. allocated(error)) call check_values(values, limit, offset, text, big, flag, fraction, 'binario', i, binary_body)
+      call decode('application/json', json_body, NAMES, NUMBERS, KINDS, values, binary, error)
+      call record('connect JSON válido se lee', .not. allocated(error) .and. .not. binary, 'connect', i, json_body)
+      if (.not. allocated(error)) call check_values(values, limit, offset, text, big, flag, fraction, 'JSON', i, json_body)
+
+      mutated = mutate(rng, binary_body, SYNTAX)
+      call decode('application/proto', mutated, NAMES, NUMBERS, KINDS, values, binary, error)
+      if (allocated(error)) then
+        call record('un protobuf roto se rechaza con un código connect.*', index(error%code, 'connect.') == 1, &
+                    'connect', i, mutated)
+      end if
+      mutated = mutate(rng, json_body, SYNTAX)
+      call decode('application/json', mutated, NAMES, NUMBERS, KINDS, values, binary, error)
+      if (allocated(error)) then
+        call record('un JSON roto se rechaza con un código connect.*', index(error%code, 'connect.') == 1, 'connect', i, mutated)
+      end if
+      mutated = random_bytes(rng, 40)
+      call decode('application/proto', mutated, NAMES, NUMBERS, KINDS, values, binary, error)
+      call record('bytes al azar no rompen el decodificador', .true., 'connect', i, mutated)
+    end do
+  end subroutine fuzz_connect
+
+  subroutine decode(media, body, names, numbers, kinds, values, binary, error)
+    character(len=*), intent(in) :: media, body
+    character(len=*), intent(in) :: names(:), kinds(:)
+    integer, intent(in) :: numbers(:)
+    type(pair_list_t), intent(out) :: values
+    logical, intent(out) :: binary
+    type(error_t), allocatable, intent(out) :: error
+    type(request_t) :: request
+
+    request = new_request('POST', '/x', body)
+    call request%add_header('Content-Type', media)
+    call connect_decode(request, names, numbers, kinds, values, binary, error)
+  end subroutine decode
+
+  subroutine check_values(values, limit, offset, text, big, flag, fraction, how, iteration, input)
+    type(pair_list_t), intent(in) :: values
+    integer, intent(in) :: limit, offset, iteration
+    character(len=*), intent(in) :: text, how, input
+    integer(int64), intent(in) :: big
+    logical, intent(in) :: flag
+    real(real64), intent(in) :: fraction
+
+    call record(how//': limit', values%get('limit') == itoa(int(limit, int64)), 'connect', iteration, input)
+    call record(how//': offset', values%get('offset') == itoa(int(offset, int64)), 'connect', iteration, input)
+    call record(how//': q (UTF-8, con escapes)', values%get('q') == text, 'connect', iteration, input)
+    call record(how//': un int64 completo, sin perder cifras', values%get('categoria') == itoa(big), 'connect', iteration, input)
+    call record(how//': bool', values%get('activo') == trim(merge('true ', 'false', flag)), 'connect', iteration, input)
+    call record(how//': double', values%get('peso') == real_text(fraction), 'connect', iteration, input)
+  end subroutine check_values
 
   ! ---- contrato de NaN e infinito ----
 

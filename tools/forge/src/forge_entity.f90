@@ -38,7 +38,8 @@ module forge_entity
     'load_timestamp load_value message new_page new_submit notice_html offset option_cell pager query read_entity_form '// &
     'read_field read_filter read_form_row read_key read_object read_page read_row ready remove_row request respond_error '// &
     'response result row row_json row_values rows search_text seen set_value show_form show_row static_field status '// &
-    'tendroforge to_text update_row values int64 real64 '
+    'tendroforge to_text update_row values int64 real64 connect_get connect_list row_proto row_connect_json '// &
+    'connect_decode connect_fail connect_add pb_writer_t '
 
   integer, parameter :: MAX_TABLE_NAME = 40   !< los nombres generados deben caber en 63 caracteres
   integer, parameter :: MAX_COLUMN_NAME = 60
@@ -110,9 +111,13 @@ contains
     error_line = header_line
     call check_entity(entity, message)
     if (len(message) > 0) return
-    call generate(entity, generated)
+    if (present(package)) then
+      call generate(entity, generated, package)
+    else
+      call generate(entity, generated)
+    end if
     if (present(package) .and. present(source) .and. present(proto)) then
-      call render_proto(package, source, entity%table, entity%hidden, proto_text, message)
+      call render_proto(package, source, entity, proto_text, message)
       if (len(message) > 0) return
       proto = entity%name//achar(0)//proto_text//achar(0)
     end if

@@ -1,5 +1,6 @@
 !> Los números de campo del snapshot y el .proto que sale de ellos.
 program test_proto
+  use forge_entity_model, only: entity_t, OP_LIST, OP_SHOW
   use forge_proto, only: render_proto
   use forge_schema, only: number_snapshot, parse_schema, schema_t
   use forge_text, only: NL
@@ -73,15 +74,15 @@ contains
       '  column peso real not_null field 9'//NL//'  column raro bytea field 10'//NL// &
       '  reserved 11 viejo'//NL//'  reserved 12 otro'//NL
     type(schema_t) :: schema
+    type(entity_t) :: entity
     character(len=:), allocatable :: error, text, message
-    logical :: hidden(10)
 
     call parse_schema(SNAPSHOT, schema, error)
     call record('snapshot de prueba', len(error) == 0, error)
     if (len(error) > 0) return
-    hidden = .false.
-    hidden(5) = .true.
-    call render_proto('tienda', 'pagos.f90f', schema%tables(1), hidden, text, message)
+    call prepare(entity, schema%tables(1))
+    entity%hidden(5) = .true.
+    call render_proto('tienda', 'pagos.f90f', entity, text, message)
     call record('se genera', len(message) == 0, message)
     call record('encabezado y paquete', index(text, 'syntax = "proto3";') > 0 .and. index(text, 'package tienda.v1;') > 0 .and. &
                 index(text, 'desde pagos.f90f') > 0, text)
@@ -101,13 +102,73 @@ contains
     call record('los números borrados quedan reservados', index(text, 'reserved 11, 12;') > 0, text)
 
     call parse_schema('version 1'//NL//'table t'//NL//'  column a bigint'//NL, schema, error)
-    call render_proto('x', 'y.f90f', schema%tables(1), [.false.], text, message)
+    call prepare(entity, schema%tables(1))
+    call render_proto('x', 'y.f90f', entity, text, message)
     call record('sin números de campo, avisa cómo arreglarlo', index(message, 'forge schema') > 0, message)
 
     call parse_schema('version 1'//NL//'table t'//NL//'  column a text field 1'//NL, schema, error)
-    call render_proto('x', 'y.f90f', schema%tables(1), [.false.], text, message)
+    call prepare(entity, schema%tables(1))
+    call render_proto('x', 'y.f90f', entity, text, message)
     call record('sin timestamp no hay import', index(text, 'import') == 0, text)
+
+    ! ---- el servicio Connect ----
+    call parse_schema(SNAPSHOT, schema, error)
+    call prepare(entity, schema%tables(1))
+    entity%hidden(5) = .true.
+    entity%operations(OP_LIST)%declared = .true.
+    entity%operations(OP_LIST)%access = "permission='pagos.ver'"
+    entity%operations(OP_SHOW)%declared = .true.
+    entity%filtered(7) = .true.      ! activo (field 7)
+    entity%filtered(8) = .true.      ! cuota (field 8)
+    entity%filtered(10) = .true.     ! raro: sin equivalente, no se ofrece como filtro
+    entity%searched(2) = .true.
+    call render_proto('tienda', 'pagos.f90f', entity, text, message)
+    call record('con operaciones se genera', len(message) == 0, message)
+    call record('el servicio', index(text, 'service TiposDePagoService {') > 0 .and. &
+                index(text, 'rpc List(ListTiposDePagoRequest) returns (ListTiposDePagoResponse);') > 0 .and. &
+                index(text, 'rpc Get(GetTiposDePagoRequest) returns (TiposDePagoRow);') > 0, text)
+    call record('el acceso queda documentado', index(text, "acceso: permission='pagos.ver'") > 0 .and. &
+                index(text, 'acceso: público') > 0, text)
+    call record('Get pide la clave', index(text, 'message GetTiposDePagoRequest {') > 0 .and. &
+                index(text, '  int64 id = 1;') > 0, text)
+    call record('List: paginación y búsqueda', index(text, 'int32 limit = 1;') > 0 .and. &
+                index(text, 'int32 offset = 2;') > 0 .and. index(text, 'optional string q = 3;  // busca en: nombre') > 0, text)
+    call record('los filtros se numeran desde 3 + el número de campo de la columna', &
+                index(text, 'optional bool activo = 10;') > 0 .and. index(text, 'optional int32 cuota = 11;') > 0, text)
+    call record('un filtro sin equivalente no sale', index(text, 'raro = ') == 0, text)
+    call record('la respuesta', index(text, 'repeated TiposDePagoRow items = 1;') > 0 .and. &
+                index(text, 'bool has_more = 4;') > 0, text)
+
+    entity%operations(OP_LIST)%declared = .false.
+    call render_proto('tienda', 'pagos.f90f', entity, text, message)
+    call record('solo Get: sin List', index(text, 'rpc Get') > 0 .and. index(text, 'rpc List') == 0 .and. &
+                index(text, 'ListTiposDePagoRequest') == 0, text)
+    entity%operations(OP_SHOW)%declared = .false.
+    call render_proto('tienda', 'pagos.f90f', entity, text, message)
+    call record('sin operaciones de lectura no hay servicio', index(text, 'service') == 0, text)
+
+    call parse_schema('version 1'//NL//'table t'//NL//'  column id bigint not_null field 1'//NL// &
+                      '  column limit integer field 2'//NL, schema, error)
+    call prepare(entity, schema%tables(1))
+    entity%operations(OP_LIST)%declared = .true.
+    entity%filtered(2) = .true.
+    call render_proto('x', 'y.f90f', entity, text, message)
+    call record('un filtro llamado limit choca con la paginación', index(message, 'limit') > 0 .and. index(message, 'choca') > 0, &
+                message)
   end subroutine rendering
+
+  !> Una entidad mínima: sin operaciones, sin nada oculto.
+  subroutine prepare(entity, table)
+    use forge_schema, only: table_info_t
+    type(entity_t), intent(out) :: entity
+    type(table_info_t), intent(in) :: table
+
+    entity%table = table
+    entity%name = table%name
+    entity%key = 1
+    allocate (entity%hidden(size(table%columns)), entity%filtered(size(table%columns)), entity%searched(size(table%columns)), &
+              source=.false.)
+  end subroutine prepare
 
   subroutine record(name, ok, detail)
     character(len=*), intent(in) :: name, detail

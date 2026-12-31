@@ -9,3 +9,30 @@ message CategoriasRow {
            int64 id = 1;
            string nombre = 2;
 }
+
+// Pide una fila por su clave.
+message GetCategoriasRequest {
+  int64 id = 1;
+}
+
+// Una página de filas, con los filtros y la búsqueda de la entidad.
+message ListCategoriasRequest {
+  int32 limit = 1;   // tamaño de página; 0 es el de la entidad
+  int32 offset = 2;
+  optional string q = 3;  // busca en: nombre
+}
+
+message ListCategoriasResponse {
+  repeated CategoriasRow items = 1;
+  int32 limit = 2;
+  int32 offset = 3;
+  bool has_more = 4;
+}
+
+// Connect unario sobre HTTP/1.1: POST /<paquete>.v1.CategoriasService/<método>, en application/proto o application/json.
+service CategoriasService {
+  // acceso: permission='catalogo.ver'
+  rpc List(ListCategoriasRequest) returns (ListCategoriasResponse);
+  // acceso: permission='catalogo.ver'
+  rpc Get(GetCategoriasRequest) returns (CategoriasRow);
+}
