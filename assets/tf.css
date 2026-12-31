@@ -46,6 +46,12 @@ h1 em { font-style: italic; font-weight: 500; color: var(--hypha); text-shadow: 
 p { color: var(--dim); }
 .who { font: 400 14px var(--mono); color: var(--hypha); overflow-wrap: anywhere; margin: -.4em 0 1em; }
 .note { font: 400 10px/1.7 var(--mono); color: var(--faint); margin-top: 1.6em; }
+.card h2 { font: 400 10px var(--mono); letter-spacing: .26em; text-transform: uppercase; color: var(--spore); margin: 1.6em 0 .5em; }
+.sections { list-style: none; margin: 0 0 1.4em; padding: 0; }
+.sections li { padding: .6em 0; border-top: 1px solid rgba(239, 230, 210, .08); }
+.sections a { font: 400 13px var(--mono); text-decoration: none; }
+.sections span { display: block; font-size: 14px; color: var(--dim); }
+.card .muted { font-size: 14px; color: var(--faint); }
 
 /* Página de documento: /_tf/api. */
 body.doc-page { padding: 6vh 6vw; }

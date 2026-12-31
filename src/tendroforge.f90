@@ -36,7 +36,7 @@ module tendroforge
                                operator(<), operator(<=), operator(>), operator(>=), operator(.and.), &
                                operator(.or.), operator(.not.)
   use tendroforge_rows, only: rows_t
-  use tendroforge_server, only: run_server
+  use tendroforge_server, only: run_server, served_routes
   use tendroforge_text, only: html_escape, json_string, string_t, to_text
   implicit none
   public

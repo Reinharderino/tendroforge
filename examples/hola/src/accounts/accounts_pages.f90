@@ -3,11 +3,12 @@
 !> clásicos con el token CSRF en un campo oculto. Todo texto ajeno pasa por html_escape.
 module accounts_pages
   use, intrinsic :: iso_fortran_env, only: int64
-  use tendroforge, only: app_t, change_password, csrf_token, current_user_id, db_query, error_t, html_escape, &
-                         login, logout, pair_list_t, request_t, response_t, result_t, sql_params_t
+  use tendroforge, only: app_t, change_password, csrf_token, current_user_id, db_query, error_t, has_permission, &
+                         html_escape, login, logout, pair_list_t, request_t, response_t, result_t, route_info_t, &
+                         served_routes, sql_params_t, AUTHENTICATED
   implicit none
   private
-  public :: register_account_pages
+  public :: register_account_pages, section_links
 
 contains
 
@@ -122,13 +123,68 @@ contains
     html = '<input type="hidden" name="_csrf" value="'//html_escape(csrf_token(request))//'">'
   end function hidden_csrf
 
+  !> Las secciones que esta sesión puede abrir: cada GET sin parámetros que pide un permiso que la sesión tiene (o solo
+  !> sesión), sin las de la cuenta, la API JSON ni lo interno. Una subpágina no se lista si su sección ya está.
+  function section_links(request, routes) result(html)
+    type(request_t), intent(in) :: request
+    type(route_info_t), intent(in) :: routes(:)
+    character(len=:), allocatable :: html, shown, label
+    integer :: i
+
+    html = ''
+    shown = ' '
+    do i = 1, size(routes)
+      associate (route => routes(i))
+        if (route%method /= 'GET' .or. index(route%pattern, '{') > 0) cycle
+        if (len(route%permission) == 0) cycle                    ! lo público ya está a la vista
+        if (route%permission /= AUTHENTICATED .and. .not. has_permission(request, route%permission)) cycle
+        if (is_internal(route%pattern) .or. inside_shown(route%pattern, shown)) cycle
+        label = route%summary
+        if (len(label) == 0) label = route%pattern
+        html = html//'<li><a href="'//html_escape(route%pattern)//'">'//html_escape(route%pattern)//'</a> '// &
+               '<span>'//html_escape(label)//'</span></li>'
+        shown = shown//route%pattern//' '
+      end associate
+    end do
+    if (len(html) == 0) then
+      html = '<p class="muted">Todavía no tienes permisos sobre ninguna sección. Un administrador te los da en '// &
+             '<code>/admin</code>, con un rol.</p>'
+    else
+      html = '<h2>Puedes abrir</h2><ul class="sections">'//html//'</ul>'
+    end if
+  end function section_links
+
+  !> La cuenta, la API JSON, los archivos del tema, las sondas y los flujos de login no son secciones.
+  pure logical function is_internal(pattern)
+    character(len=*), intent(in) :: pattern
+    is_internal = index(pattern, '/api/') == 1 .or. index(pattern, '/_tf/assets') == 1 .or. index(pattern, '/health/') == 1 &
+                  .or. index(pattern, '/auth/') == 1 .or. index(pattern, '/oauth/') == 1 .or. index(pattern, '/panel') == 1
+  end function is_internal
+
+  !> ¿Es una subpágina de algo ya listado? `/admin/users` cuando ya está `/admin`.
+  pure logical function inside_shown(pattern, shown)
+    character(len=*), intent(in) :: pattern, shown
+    integer :: start, finish
+
+    inside_shown = .false.
+    start = 2
+    do while (start < len(shown))
+      finish = start + index(shown(start:), ' ') - 2
+      if (index(pattern, shown(start:finish)//'/') == 1) then
+        inside_shown = .true.
+        return
+      end if
+      start = finish + 2
+    end do
+  end function inside_shown
+
   !> Resumen de la cuenta. Cambiar la contraseña es opcional y va en su propia página.
   function panel(request, notice, kind) result(html)
     type(request_t), intent(in) :: request
     character(len=*), intent(in) :: notice, kind
     character(len=:), allocatable :: html
     html = page('Panel', '<h1>Tu <em>cuenta</em></h1><p class="who">'//html_escape(email_of(request))//'</p>'// &
-      message(notice, kind)// &
+      message(notice, kind)//section_links(request, served_routes())// &
       '<p>Sesión iniciada. Vence tras una hora sin uso, y a las doce horas en cualquier caso.</p>'// &
       '<p><a href="/panel/clave">Cambiar contraseña</a></p>'// &
       '<form method="post" action="/salir">'//hidden_csrf(request)//'<button class="plain">Salir</button></form>')

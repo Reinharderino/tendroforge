@@ -6,7 +6,7 @@
 module tendroforge_server
   use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char, c_ptr, c_signed_char
   use, intrinsic :: iso_fortran_env, only: int64
-  use tendroforge_app, only: app_t
+  use tendroforge_app, only: app_t, route_info_t
   use tendroforge_config, only: config_t
   use tendroforge_error, only: error_t, fail
   use tendroforge_health, only: is_health_path
@@ -15,7 +15,7 @@ module tendroforge_server
   use tendroforge_text, only: from_buffer => from_c_buffer, from_c => from_c_string, to_text
   implicit none
   private
-  public :: run_server
+  public :: run_server, served_routes
 
   integer, parameter :: POLL_MS = 1000, DRAIN_POLL_MS = 50, SUPERVISE_POLL_MS = 100
   !> Un worker que muere antes de este plazo espera lo mismo antes de volver: evita un bucle de fork.
@@ -146,6 +146,17 @@ module tendroforge_server
   end interface
 
 contains
+
+  !> Las rutas que atiende este proceso, con su permiso: para armar menús según lo que cada sesión puede abrir. Fuera
+  !> del servidor (en una prueba, por ejemplo) está vacía.
+  function served_routes() result(routes)
+    type(route_info_t), allocatable :: routes(:)
+    if (associated(active_app)) then
+      routes = active_app%routes_info()
+    else
+      allocate (routes(0))
+    end if
+  end function served_routes
 
   !> Bloquea hasta recibir SIGTERM o SIGINT y que todos los workers terminen lo que tenían en curso.
   subroutine run_server(app, config, error)
