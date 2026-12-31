@@ -2,6 +2,7 @@
 !>
 !>     forge schema [--check] [app]        migraciones de app/migrations -> app/schema.snapshot
 !>     forge build  [--check] [rutas...]   cada .f90f -> el .f90 de al lado
+!>     forge new app <nombre> [--path ruta]   una app mínima que compila, corre y tiene su prueba
 !>
 !> Con --check no escriben nada y terminan con error si lo generado falta o quedó desfasado: así los usa
 !> la CI. Sin rutas, trabajan en el directorio actual. `forge transpile` es el nombre anterior de `build`
@@ -9,6 +10,7 @@
 program forge
   use, intrinsic :: iso_c_binding, only: c_associated, c_char, c_f_pointer, c_int, c_null_char, c_ptr, c_size_t
   use, intrinsic :: iso_fortran_env, only: error_unit, output_unit
+  use forge_new, only: new_app
   use forge_schema, only: SNAPSHOT_NAME, parse_schema, schema_t
   use forge_schema_export, only: export_schema
   use forge_transpile, only: transpile_text
@@ -39,6 +41,7 @@ program forge
 
   if (command_argument_count() < 1) call usage()
   command = argument_text(1)
+  if (command == 'new') call create_app()
   if (command /= 'build' .and. command /= 'transpile' .and. command /= 'schema') call usage()
 
   check = .false.
@@ -61,8 +64,31 @@ contains
   subroutine usage()
     write (error_unit, '(a)') 'uso: forge schema [--check] [app]'
     write (error_unit, '(a)') '     forge build  [--check] [rutas...]'
+    write (error_unit, '(a)') '     forge new app <nombre> [--path <ruta a tendroforge>]'
     stop 2, quiet=.true.
   end subroutine usage
+
+  !> `forge new app nombre [--path ruta]`: crea `./nombre` y termina.
+  subroutine create_app()
+    character(len=:), allocatable :: framework, problem
+
+    framework = ''
+    if (command_argument_count() < 3) call usage()
+    if (argument_text(2) /= 'app') call usage()
+    if (command_argument_count() == 5 .and. argument_text(4) == '--path') then
+      framework = argument_text(5)
+    else if (command_argument_count() /= 3) then
+      call usage()
+    end if
+    call new_app(argument_text(3), framework, problem)
+    if (len(problem) > 0) then
+      write (error_unit, '(a)') 'forge: '//problem
+      stop 1, quiet=.true.
+    end if
+    write (output_unit, '(a)') 'creado: '//argument_text(3)//'/'
+    write (output_unit, '(a)') '  cd '//argument_text(3)//' && forge build . && fpm test'
+    stop 0, quiet=.true.
+  end subroutine create_app
 
   function argument_text(position) result(text)
     integer, intent(in) :: position

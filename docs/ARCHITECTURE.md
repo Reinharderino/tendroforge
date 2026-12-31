@@ -305,7 +305,7 @@ salen del mismo snapshot. Los clientes generan su código desde el `.proto` con 
    escrito a mano. Sus patrones repetidos están en [Patrones del panel](#patrones-del-panel).
 5. **En curso.** Hecho: `forge schema`, `forge build` con bloques `entity` (API JSON y páginas HTML), el
    lenguaje de handlers, JSON, base de datos y contratos, y el glosario, según
-   [Generación desde la base](#generación-desde-la-base). Falta: `new app` y protobuf.
+   [Generación desde la base](#generación-desde-la-base). Hecho también `forge new app`. Falta: protobuf.
    De cada tabla saldrá también un `.proto`, servido como
    Connect unario sobre HTTP/1.1 (binario y proto3-JSON). gRPC queda fuera porque exige HTTP/2, y
    libmicrohttpd no lo tiene. Es trabajo de build, no un middleware: cambiar el contrato en caliente

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <errno.h>
 
 struct list { char **paths; size_t count, capacity; int plain; };
 
@@ -84,3 +85,10 @@ char *forge_find_sources(const char *root, int plain)
 }
 
 void forge_free(void *memory) { free(memory); }
+
+/* 0 si creó el directorio, 1 si ya existía, -1 si falló. */
+int forge_make_directory(const char *path)
+{
+    if (mkdir(path, 0755) == 0) return 0;
+    return errno == EEXIST ? 1 : -1;
+}
