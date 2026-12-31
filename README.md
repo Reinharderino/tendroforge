@@ -24,7 +24,46 @@ end program main
 
 Para hacer tu primera app paso a paso: [Primeros pasos](docs/wiki/Primeros-pasos.md).
 
-Cada servicio del framework (CORS, base, sesiones, OIDC, assets, sondas, panel, documentación) se configura solo cuando su variable de entorno está definida, y `host_t` los ordena por fase: ver [Arranque](docs/ARCHITECTURE.md#arranque). Las secciones siguientes mencionan `use_cors`, `use_database`, `use_sessions`... que `host%defaults()` ya llama; úsalos directamente solo si compones el arranque a mano.
+## Arranque
+
+`host_t` es la raíz de composición de la app, como `WebApplication.CreateBuilder()` en .NET:
+
+```fortran
+program main
+  use tendroforge, only: host_t
+  use app_modules, only: wire_modules
+  implicit none
+  type(host_t), target :: host
+
+  call host%defaults()      ! los servicios del framework, según las variables de entorno
+  call wire_modules(host)   ! los de tu app: lo escribe forge build
+  call host%run()           ! configura por fase, sirve hasta SIGTERM; si algo falla, lo registra y sale con 1
+end program main
+```
+
+**Servicios del framework.** `host%defaults()` agrega CORS, base de datos y migraciones, sesiones, OIDC, clientes de API,
+assets, sondas, panel `/admin`, documentación `/_tf/api` y la sincronización de permisos. Cada uno actúa solo si su
+variable de entorno lo pide (sin `DATABASE_URL` no hay base, sin `CORS_ORIGINS` no hay CORS), y todos corren **por fase**,
+no por el orden del `main`: CORS primero, la base antes del `fork`, la documentación y los permisos al final, cuando ya
+están todas las rutas. La tabla de fases está en [Arquitectura](docs/ARCHITECTURE.md#arranque).
+
+**Los módulos de tu app.** Un archivo `src/app.f90f` con una línea, `modules app_modules`, hace que `forge build` escriba
+`wire_modules(host)`: registra cada `register_x(app)` de `src/` (incluido el de cada `entity`) y agrega cada servicio
+propio. Un módulo nuevo no obliga a tocar el `main`, y si olvidas el `modules`, la CI avisa por el generado desfasado.
+
+**Un servicio propio** extiende `service_t`, declara su fase e implementa `configure`; `forge build` lo encuentra si está
+bajo `src/`, y si viene de otro paquete se agrega a mano con `host%use(mi_servicio_t())`:
+
+```fortran
+type, extends(service_t) :: metricas_t
+contains
+  procedure :: phase => metricas_phase           ! p. ej. PHASE_ROUTES
+  procedure :: configure => metricas_configure   ! registra rutas o middleware en `app`
+end type metricas_t
+```
+
+Las secciones siguientes nombran `use_sessions`, `use_database`, `use_cors`... Son las funciones que el host llama por ti;
+úsalas directamente solo si prefieres componer el arranque a mano (por ejemplo, un programa auxiliar sin `host_t`).
 
 ## Probar
 
@@ -145,7 +184,7 @@ documento, UTF-8 inválido, `\u0000` y claves duplicadas, y no anida más de 64 
 ### Usuarios y sesiones
 
 ```fortran
-call use_sessions(app, config)   ! en main, después de use_cors y use_database
+call use_sessions(app, config)   ! el host lo llama en su fase de identidad, después de la base
 
 call create_user(email, password, user_id, error)   ! auth.invalid_email, auth.weak_password, auth.email_taken
 call login(request, response, email, password, error) ! auth.invalid_credentials, auth.throttled
@@ -172,7 +211,7 @@ call assign_role(user_id, 'editor', error)           ! vale desde la siguiente p
 Para reglas finas (solo el dueño, por ejemplo), el handler combina `has_permission` con sus datos.
 
 `assign_role(user_id, 'editor', error, expires_at='2027-01-31T18:00:00Z')` asigna un rol con vencimiento:
-al llegar la fecha, el permiso desaparece solo. `use_admin(app, config, error)`, al final de `main`,
+al llegar la fecha, el permiso desaparece solo. `use_admin`, la última fase del arranque,
 registra en `tf_permissions` los permisos que declaran las rutas, mantiene el rol `admin` con todos los
 `admin.*` y se lo asigna a `ADMIN_EMAIL`.
 
@@ -182,7 +221,7 @@ JSON, que se validan al arrancar (un ejemplo inválido detiene el programa).
 ```fortran
 call app%post('/api/hello', create_greeting, summary='Saluda a partir de un JSON.', &
               request_example='{"name": "Ana"}', response_example='{"message": "Hola, Ana"}')
-call use_api_docs(app)   ! al final, antes de use_admin: GET /_tf/api con el permiso admin.api
+call use_api_docs(app)   ! fase de documentación, con todas las rutas ya registradas: GET /_tf/api con el permiso admin.api
 ```
 
 Panel de administración en `/admin`, en HTML sin JavaScript y con el tema del framework: usuarios
@@ -193,7 +232,7 @@ permisos, clientes de API (el secreto se ve una sola vez), proveedores OIDC (hac
 `use_admin` se los da todos al rol `admin`; cada cambio queda auditado.
 
 ```fortran
-call use_admin_panel(app, config)   ! solo con base de datos; antes de use_api_docs y use_admin
+call use_admin_panel(app, config)   ! solo con base de datos
 ```
 
 Clientes de API (integraciones sin usuario humano), con OAuth2 client credentials:
@@ -259,8 +298,8 @@ del entorno tienen prioridad y sus nombres quedan reservados.
 
 ### Frontend en otro origen (React, Vue...)
 
-Registra CORS antes que cualquier otro middleware, para que también cubra las respuestas que estos
-corten (un 401, por ejemplo):
+CORS es la primera fase del arranque, antes que cualquier otro middleware, para que también cubra las respuestas que estos
+corten (un 401, por ejemplo). `host%defaults()` lo activa cuando defines `CORS_ORIGINS`:
 
 ```fortran
 call use_cors(app, config)
@@ -273,7 +312,7 @@ locales, y abriría la API a cualquiera que los use.
 ### PostgreSQL
 
 ```fortran
-call use_database(app, config)   ! en main, solo actúa si DATABASE_URL está definida
+call use_database(app, config, error)   ! solo actúa si DATABASE_URL está definida; el host lo llama antes del fork
 
 handler buscar
   type(producto_t) :: producto                         ! un type, json
@@ -370,9 +409,11 @@ entity productos
 end entity productos
 ```
 
+Cada `entity` genera su `register_productos(app)`, y `wire_modules` (ver [Arranque](#arranque)) lo llama por ti. A mano:
+
 ```fortran
 use productos_entity, only: register_productos
-call register_productos(app)
+call register_productos(host%app)
 ```
 
 Con `pages`, cada entidad tiene lista, alta, edición y borrado en HTML sin JavaScript, con los mismos permisos y reglas

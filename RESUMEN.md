@@ -1,6 +1,6 @@
 # Resumen del proyecto
 
-Estado al 30-12-2026.
+Estado al 31-12-2026.
 
 ## Objetivo
 
@@ -89,6 +89,8 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Sesiones | En PostgreSQL, token opaco en cookie `__Host-`; la base guarda solo su SHA-256 |
 | Permisos | RBAC; declarados en la ruta (`permission=`) |
 | OAuth | OIDC propio (Authorization Code + PKCE) sobre libcurl, en vez de liboauth2 |
+| Arranque | `host_t` configura los servicios por fase (`service_t`: `phase` + `configure`), no por el orden del `main`; `modules` en un `.f90f` hace que `forge build` escriba `wire_modules(host)` con cada `register_x(app)` y cada servicio de `src/` |
+| Carpetas | Por rol: `core`, `http` (sin sockets), `server`, `data`, `crud` (lo que usa el código generado), `services` (cors, sondas, assets, docs), `auth`, `admin`, `host` |
 | Variables de entorno | Sin prefijo (`PORT`, `WORKERS`, `DATABASE_URL`...); `BIND_ADDRESS` en vez de `HOST` |
 | Parámetros SQL | Builder `sql_params_t`, no arreglos `[...]`: gfortran pierde memoria con ellos |
 | Consultas | Query builder con operadores; lambdas `p => ...` en `.f90f` traducidas al compilar, no interpretadas en runtime, para no volver a meter texto |
