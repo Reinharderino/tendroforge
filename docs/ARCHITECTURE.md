@@ -5,11 +5,13 @@
 | Ruta | Responsabilidad |
 |---|---|
 | `src/core/` | Errores, texto, JSON, configuración y logs. No conoce HTTP |
-| `src/http/` | Petición, respuesta, URLs, rutas, middleware, CORS y sondas. No conoce sockets |
+| `src/http/` | Petición, respuesta, URLs, rutas y middleware. No conoce sockets |
 | `src/server/` | Servidor embebido y procesos. `tendroforge_shim.c` es la frontera con libmicrohttpd y POSIX |
 | `src/data/` | PostgreSQL y query builder. `tendroforge_pg.c` es la frontera con libpq |
 | `src/admin/` | Sincronización de permisos y rol admin (`use_admin`) y el panel `/admin` (`use_admin_panel`), en HTML sin JavaScript |
-| `src/pages/` | Lo que comparten las páginas HTML generadas: marco, formularios, selectores y navegación |
+| `src/crud/` | Lo que usa el código que genera `forge`: filas y entidades (`entity`, `rows`) y lo que comparten las páginas HTML (`pages`: marco, formularios, selectores y navegación) |
+| `src/services/` | Servicios del framework sin dominio propio: CORS, sondas, assets y documentación de la API. Cada uno lo agrega `host_t` |
+| `src/host/` | `host_t`: arranque de la app. Configura los servicios por fase (ver abajo) |
 | `src/auth/` | Usuarios, sesiones, permisos y OIDC. Fronteras en C: `tendroforge_crypto.c` (libargon2, OpenSSL) y `tendroforge_fetch.c` (libcurl) |
 | `src/tendroforge.f90` | API pública: lo que una app obtiene con `use tendroforge` |
 | `examples/hola/` | Monolito modular de ejemplo; será la plantilla de `new app` |
@@ -24,6 +26,21 @@
 Dependencias: `server -> http -> core` y `data -> http -> core`, nunca al revés; `data` solo toca `http`
 para registrar su middleware y su sonda. Las apps solo usan `tendroforge`, salvo el dominio,
 que solo usa `tendroforge_error`.
+
+## Arranque
+
+`host_t` (`src/host/`) es la raíz de composición de la app. Cada servicio extiende `service_t`, declara su `phase` e implementa `configure`; `host%run` los configura por fase, y dentro de una fase en orden de registro, después de que la app registró sus rutas:
+
+| Fase | Servicios | Por qué ahí |
+|---|---|---|
+| `PHASE_EDGE` (10) | CORS | Antes de todo middleware: también cubre lo que corte otro |
+| `PHASE_DATA` (20) | base y migraciones | Una vez en el maestro, antes del `fork` |
+| `PHASE_IDENTITY` (30) | sesiones, OIDC, clientes de API | Dependen de la base |
+| `PHASE_ROUTES` (50) | assets, sondas | Rutas del propio framework |
+| `PHASE_DOCS` (80) | panel `/admin`, `/_tf/api` | Necesitan ver todas las rutas |
+| `PHASE_FINAL` (90) | permisos y rol admin | Sincronizan con las rutas completas |
+
+Un servicio propio se agrega con `host%use(mi_servicio)` y se ordena solo. Un error de cualquier `configure` detiene el arranque con `stop 1`.
 
 ## Procesos
 
