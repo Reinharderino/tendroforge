@@ -101,13 +101,11 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Protobuf | En la etapa 5: `forge build` escribe un `.proto` por tabla desde el snapshot, con números de campo estables guardados en él |
 | Lenguaje | Todo Fortran: framework, `forge` y pruebas. Solo C de frontera en shims mínimos; sin JS ni Python |
 | Documentación de la API | Generada por el framework (`/_tf/api`), sin OpenAPI ni herramientas externas |
+| Licencia | MIT; las fuentes de `assets/`, OFL |
 | Landing | Fuera del repo: vive en srv1; el README la enlaza |
 
 El frontend generado es HTML del servidor sin JavaScript, como `/admin`. La propuesta inicial de
 sumar htmx sigue sin validar: hoy no se usa.
-
-## Pendiente de decidir
-
 
 ## Límite principal
 
