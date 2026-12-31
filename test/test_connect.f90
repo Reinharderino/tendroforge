@@ -2,7 +2,7 @@
 program test_connect
   use, intrinsic :: iso_fortran_env, only: int64, real64
   use checks, only: check, check_text, finish
-  use tendroforge_connect, only: connect_add, connect_decode, connect_fail
+  use tendroforge_connect, only: connect_add, connect_decode, connect_fail, connect_inner_request, connect_rest_body
   use tendroforge_error, only: error_t, fail
   use tendroforge_http, only: new_request, request_t, response_t
   use tendroforge_json, only: json_parse, json_t
@@ -18,6 +18,7 @@ program test_connect
   call test_json_input()
   call test_binary_input()
   call test_content_type()
+  call test_rest_body()
   call test_errors()
   call test_output()
   call finish()
@@ -113,11 +114,128 @@ contains
     w = pb_writer_t()
     call w%string(3, char(255)//char(254))
     call check('un texto que no es UTF-8 se rechaza', .not. call_with('application/proto', w%contents(), v, b, e))
+    w = pb_writer_t()
+    call w%string(3, 'a'//char(0)//'b')
+    call check('un texto con un byte nulo se rechaza (PostgreSQL y el JSON del REST no lo admiten)', &
+               .not. call_with('application/proto', w%contents(), v, b, e))
+    if (allocated(e)) call check('con un mensaje que lo dice', index(e%message, 'nulos') > 0)
     call check('un mensaje cortado se rechaza', .not. call_with('application/proto', char(8)//char(150), v, b, e))
     call check('un largo mayor al mensaje se rechaza', .not. call_with('application/proto', char(26)//char(100)//'abc', v, b, e))
     call check('un tipo de cable inexistente se rechaza', .not. call_with('application/proto', char(11)//char(0), v, b, e))
     call check('un campo desconocido cortado se rechaza', .not. call_with('application/proto', char(74)//char(9)//'abc', v, b, e))
   end subroutine test_binary_input
+
+  !> Las escrituras: el mensaje de Connect se traduce al cuerpo JSON que ya valida el REST.
+  subroutine test_rest_body()
+    character(len=*), parameter :: W_NAMES(7) = [character(len=12) :: 'nombre', 'precio', 'stock', 'activo', 'peso', 'creado', &
+                                                                       'clear_fields']
+    integer, parameter :: W_NUMBERS(7) = [2, 3, 4, 5, 6, 7, 1000]
+    character(len=*), parameter :: W_KINDS(7) = [character(len=9) :: 'string', 'string', 'int32', 'bool', 'double', 'timestamp', &
+                                                                     'strings']
+    type(error_t), allocatable :: e
+    type(pb_writer_t) :: w, stamp
+    type(request_t) :: request, inner
+    character(len=:), allocatable :: body
+    logical :: b
+
+    request = new_request('POST', '/x', '{"nombre": "Ana", "stock": "5", "activo": true, "peso": 1.5, '// &
+                          '"creado": "2026-12-30T13:09:00Z"}')
+    call request%add_header('Content-Type', 'application/json')
+    call connect_rest_body(request, W_NAMES, W_NUMBERS, W_KINDS, body, b, e)
+    call check('JSON a cuerpo REST', .not. allocated(e) .and. .not. b)
+    call check_text('enteros como números, texto como texto', body, &
+                    '{"nombre":"Ana","stock":5,"activo":true,"peso":1.5,"creado":"2026-12-30T13:09:00Z"}')
+
+    call rest('{"precio": null}', body, e, b)
+    call check_text('un null pide dejar el campo en NULL', body, '{"precio":null}')
+    call rest('{"nombre": "x", "clear_fields": ["precio", "stock"]}', body, e, b)
+    call check_text('clear_fields también', body, '{"nombre":"x","precio":null,"stock":null}')
+    call rest('{}', body, e, b)
+    call check_text('un mensaje vacío', body, '{}')
+    call rest('{"stock": "-12"}', body, e, b)
+    call check_text('un entero escrito como texto, con signo', body, '{"stock":-12}')
+
+    call rest('{"stock": "abc"}', body, e, b)
+    call check('un entero que no lo es se rechaza', allocated(e))
+    call rest('{"nombre": "x", "clear_fields": ["nombre"]}', body, e, b)
+    call check('un campo con valor y en clear_fields se rechaza', allocated(e))
+    call rest('{"clear_fields": ["inexistente"]}', body, e, b)
+    call check('limpiar un campo que no existe se rechaza', allocated(e))
+    call rest('{"clear_fields": ["clear_fields"]}', body, e, b)
+    call check('clear_fields no se limpia a sí mismo', allocated(e))
+    call rest('{"clear_fields": "precio"}', body, e, b)
+    call check('clear_fields debe ser una lista', allocated(e))
+    call rest('{"creado": 5}', body, e, b)
+    call check('un timestamp debe ser texto', allocated(e))
+
+    call w%string(2, 'Ana')
+    call w%int32(4, 5)
+    call w%bool(5, .true.)
+    call stamp%int64(1, 1798636140_int64)
+    call stamp%int32(2, 250000000)
+    call w%message(7, stamp%contents())
+    call w%string(1000, 'precio')
+    call w%string(1000, 'peso')
+    request = new_request('POST', '/x', w%contents())
+    call request%add_header('Content-Type', 'application/proto')
+    call connect_rest_body(request, W_NAMES, W_NUMBERS, W_KINDS, body, b, e)
+    call check('binario a cuerpo REST', .not. allocated(e) .and. b)
+    call check_text('lo presente, el timestamp con microsegundos y lo limpiado', body, &
+                    '{"nombre":"Ana","precio":null,"stock":5,"activo":true,"peso":null,"creado":"2026-12-30T13:09:00.250000Z"}')
+
+    w = pb_writer_t()
+    call w%string(1000, 'zzz')
+    request = new_request('POST', '/x', w%contents())
+    call request%add_header('Content-Type', 'application/proto')
+    call connect_rest_body(request, W_NAMES, W_NUMBERS, W_KINDS, body, b, e)
+    call check('binario: clear_fields con un campo inexistente se rechaza', allocated(e))
+    w = pb_writer_t()
+    stamp = pb_writer_t()
+    call stamp%int64(1, 253402300800_int64)
+    call w%message(7, stamp%contents())
+    request = new_request('POST', '/x', w%contents())
+    call request%add_header('Content-Type', 'application/proto')
+    call connect_rest_body(request, W_NAMES, W_NUMBERS, W_KINDS, body, b, e)
+    call check('un timestamp fuera del año 9999 se rechaza', allocated(e))
+    w = pb_writer_t()
+    call w%int64(7, 5_int64)
+    request = new_request('POST', '/x', w%contents())
+    call request%add_header('Content-Type', 'application/proto')
+    call connect_rest_body(request, W_NAMES, W_NUMBERS, W_KINDS, body, b, e)
+    call check('un timestamp con el tipo de cable equivocado se rechaza', allocated(e))
+
+    request = new_request('POST', '/hola.v1.X/Create', 'xx')
+    request%user_id = 42
+    request%client_id = 7
+    request%permissions = ' a.b c.d '
+    request%id = 'req-1'
+    request%client_ip = '203.0.113.5'
+    inner = connect_inner_request(request, 'PATCH', '{"a":1}', key='99')
+    call check('la petición interna lleva la identidad', inner%user_id == 42 .and. inner%client_id == 7 .and. &
+               inner%permissions == ' a.b c.d ' .and. inner%id == 'req-1' .and. inner%client_ip == '203.0.113.5')
+    call check_text('el cuerpo y el método REST', inner%body//' '//inner%method, '{"a":1} PATCH')
+    call check_text('es JSON', inner%header('content-type'), 'application/json')
+    call check_text('la clave llega como {id}', inner%param('id'), '99')
+    inner = connect_inner_request(request, 'POST', '{}')
+    call check('sin clave no hay {id}', len(inner%param('id')) == 0)
+  end subroutine test_rest_body
+
+  subroutine rest(text, body, e, b)
+    character(len=*), intent(in) :: text
+    character(len=:), allocatable, intent(out) :: body
+    type(error_t), allocatable, intent(out) :: e
+    logical, intent(out) :: b
+    character(len=*), parameter :: W_NAMES(7) = [character(len=12) :: 'nombre', 'precio', 'stock', 'activo', 'peso', 'creado', &
+                                                                       'clear_fields']
+    integer, parameter :: W_NUMBERS(7) = [2, 3, 4, 5, 6, 7, 1000]
+    character(len=*), parameter :: W_KINDS(7) = [character(len=9) :: 'string', 'string', 'int32', 'bool', 'double', 'timestamp', &
+                                                                     'strings']
+    type(request_t) :: request
+
+    request = new_request('POST', '/x', text)
+    call request%add_header('Content-Type', 'application/json')
+    call connect_rest_body(request, W_NAMES, W_NUMBERS, W_KINDS, body, b, e)
+  end subroutine rest
 
   subroutine test_content_type()
     type(pair_list_t) :: v

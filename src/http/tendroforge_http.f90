@@ -32,6 +32,7 @@ module tendroforge_http
     type(pair_list_t), private :: headers    !< nombres en minúsculas
   contains
     procedure :: add_header => request_add_header
+    procedure :: set_header => request_set_header
     procedure :: header => request_header
     procedure :: param => request_param
     procedure :: cookie => request_cookie
@@ -112,6 +113,13 @@ contains
     character(len=*), intent(in) :: name, value
     call self%headers%add(to_lower(name), value)
   end subroutine request_add_header
+
+  !> Cambia el valor de una cabecera (o la agrega). `add_header` suma otra con el mismo nombre; esta reemplaza.
+  subroutine request_set_header(self, name, value)
+    class(request_t), intent(inout) :: self
+    character(len=*), intent(in) :: name, value
+    call self%headers%set(to_lower(name), value)
+  end subroutine request_set_header
 
   function request_header(self, name) result(value)
     class(request_t), intent(in) :: self

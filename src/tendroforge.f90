@@ -14,7 +14,8 @@ module tendroforge
                               has_permission, login, logout, remove_role, revoke_sessions, use_sessions, &
                               MIN_PASSWORD_LENGTH, SESSION_COOKIE
   use tendroforge_config, only: config_t, load_config
-  use tendroforge_connect, only: connect_add, connect_decode, connect_fail, CONTENT_JSON, CONTENT_PROTO
+  use tendroforge_connect, only: connect_add, connect_decode, connect_fail, connect_inner_request, connect_rest_body, &
+                                 CONTENT_JSON, CONTENT_PROTO
   use tendroforge_cors, only: use_cors
   use tendroforge_database, only: db_begin, db_commit, db_execute, db_query, db_rollback, result_t, sql_params_t, &
                                   use_database

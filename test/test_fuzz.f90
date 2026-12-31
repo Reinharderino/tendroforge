@@ -10,13 +10,13 @@ program test_fuzz
   use, intrinsic :: iso_fortran_env, only: int64, real64
   use, intrinsic :: ieee_arithmetic, only: ieee_quiet_nan, ieee_positive_inf, ieee_value
   use fuzz_support, only: SYNTAX, escape, iterations_from_env, mutate, rng_t, seed_from_env
-  use tendroforge_connect, only: connect_decode
+  use tendroforge_connect, only: connect_decode, connect_rest_body
   use tendroforge_crypto, only: base64url_decode, base64url_encode
   use tendroforge_error, only: error_t
   use tendroforge_http, only: new_request, request_t
   use tendroforge_json, only: MAX_DEPTH, json_member, json_new, json_parse, json_t, json_value_t, to_json
   use tendroforge_pairs, only: pair_list_t
-  use tendroforge_protobuf, only: pb_writer_t
+  use tendroforge_protobuf, only: format_iso_timestamp, pb_writer_t
   use tendroforge_text, only: is_valid_utf8, json_string, real_text
   use tendroforge_url, only: parse_form, percent_decode, percent_encode
   implicit none
@@ -35,6 +35,7 @@ program test_fuzz
   call fuzz_cookie()
   call fuzz_base64()
   call fuzz_connect()
+  call fuzz_rest_body()
   call check_contract()
   write (*, '(i0,a,i0,a)') passed, ' correctas, ', failed, ' fallidas'
   if (failed > 0) error stop 1
@@ -417,6 +418,136 @@ contains
     call record(how//': bool', values%get('activo') == trim(merge('true ', 'false', flag)), 'connect', iteration, input)
     call record(how//': double', values%get('peso') == real_text(fraction), 'connect', iteration, input)
   end subroutine check_values
+
+  ! ---- Connect: del mensaje al cuerpo REST de una escritura ----
+
+  !> Dos propiedades. (1) Round-trip: un mensaje válido por construcción, binario o JSON, da un cuerpo con exactamente esos valores y
+  !> los `null` de lo que se limpia. (2) Siempre que se acepte un mensaje, mutado o no, el cuerpo que se produce es JSON válido:
+  !> es lo que luego lee el mismo parser del REST, y un cuerpo roto sería un fallo del traductor y no del cliente.
+  subroutine fuzz_rest_body()
+    character(len=*), parameter :: NAMES(7) = [character(len=12) :: 'nombre', 'precio', 'stock', 'activo', 'peso', 'creado', &
+                                                                       'clear_fields']
+    integer, parameter :: NUMBERS(7) = [2, 3, 4, 5, 6, 7, 1000]
+    character(len=*), parameter :: KINDS(7) = [character(len=9) :: 'string', 'string', 'int32', 'bool', 'double', 'timestamp', &
+                                                                   'strings']
+    type(rng_t) :: rng
+    type(pb_writer_t) :: message, stamp
+    type(error_t), allocatable :: error
+    character(len=:), allocatable :: text, body, mutated, iso, binary_body, json_body
+    integer(int64) :: seconds
+    integer :: stock, i
+    logical :: flag, binary, clear_precio, clear_peso, flag_ok
+    real(real64) :: fraction
+
+    call rng%seed(seed + 7)
+    do i = 1, iterations
+      text = random_text(rng, 20)
+      stock = rng%below(2000000) - 1000000
+      flag = rng%below(2) == 0
+      fraction = real(rng%below(2000000) - 1000000, real64)/100.0_real64
+      seconds = int(rng%below(2000000000), int64)*100_int64 - 5000000000_int64
+      call format_iso_timestamp(seconds, 0, iso, flag_ok)
+      clear_precio = rng%below(2) == 0
+      clear_peso = rng%below(2) == 0
+
+      message = pb_writer_t()
+      call message%string(2, text)
+      call message%int32(4, stock)
+      call message%bool(5, flag)
+      stamp = pb_writer_t()
+      if (seconds /= 0) call stamp%int64(1, seconds)
+      call message%message(7, stamp%contents())
+      if (.not. clear_peso) call message%double(6, fraction)
+      if (clear_precio) call message%string(1000, 'precio')
+      if (clear_peso) call message%string(1000, 'peso')
+      binary_body = message%contents()
+      json_body = '{"nombre": '//json_string(text)//', "stock": '//itoa(int(stock, int64))//', "activo": '// &
+                  trim(merge('true ', 'false', flag))//', "creado": "'//iso//'"'
+      if (.not. clear_peso) json_body = json_body//', "peso": '//real_text(fraction)
+      json_body = json_body//', "clear_fields": ['
+      if (clear_precio) json_body = json_body//'"precio"'
+      if (clear_precio .and. clear_peso) json_body = json_body//', '
+      if (clear_peso) json_body = json_body//'"peso"'
+      json_body = json_body//']}'
+
+      call rest_body('application/proto', binary_body, NAMES, NUMBERS, KINDS, body, binary, error)
+      call record('connect: un mensaje binario de escritura válido se traduce', .not. allocated(error), 'rest', i, binary_body)
+      if (.not. allocated(error)) call check_body(body, 'binario', i, text, stock, iso, flag, clear_precio, clear_peso, fraction)
+      call rest_body('application/json', json_body, NAMES, NUMBERS, KINDS, body, binary, error)
+      call record('connect: un mensaje JSON de escritura válido se traduce', .not. allocated(error), 'rest', i, json_body)
+      if (.not. allocated(error)) call check_body(body, 'JSON', i, text, stock, iso, flag, clear_precio, clear_peso, fraction)
+
+      mutated = mutate(rng, binary_body, SYNTAX)
+      call rest_body('application/proto', mutated, NAMES, NUMBERS, KINDS, body, binary, error)
+      if (.not. allocated(error)) call json_valid(body, 'binario mutado', i)
+      mutated = mutate(rng, json_body, SYNTAX)
+      call rest_body('application/json', mutated, NAMES, NUMBERS, KINDS, body, binary, error)
+      if (.not. allocated(error)) call json_valid(body, 'JSON mutado', i)
+      mutated = random_bytes(rng, 40)
+      call rest_body('application/proto', mutated, NAMES, NUMBERS, KINDS, body, binary, error)
+      if (.not. allocated(error)) call json_valid(body, 'bytes al azar', i)
+    end do
+
+  end subroutine fuzz_rest_body
+
+  subroutine json_valid(candidate, how, iteration)
+    character(len=*), intent(in) :: candidate, how
+    integer, intent(in) :: iteration
+    type(json_t) :: doc
+    type(error_t), allocatable :: parse_error
+
+    call json_parse(candidate, doc, parse_error)
+    call record('connect: lo que se acepta se traduce a JSON válido ('//how//')', .not. allocated(parse_error), 'rest', &
+                iteration, candidate)
+  end subroutine json_valid
+
+  subroutine check_body(candidate, how, iteration, text, stock, iso, flag, clear_precio, clear_peso, fraction)
+    character(len=*), intent(in) :: candidate, how, text, iso
+    integer, intent(in) :: iteration, stock
+    logical, intent(in) :: flag, clear_precio, clear_peso
+    real(real64), intent(in) :: fraction
+    type(json_t) :: doc
+    type(error_t), allocatable :: parse_error
+    character(len=:), allocatable :: got
+    real(real64) :: number
+    integer :: whole
+    logical :: ok_cleared, got_flag
+
+    call json_parse(candidate, doc, parse_error)
+    call record('connect '//how//': el cuerpo es JSON', .not. allocated(parse_error), 'rest', iteration, candidate)
+    if (allocated(parse_error)) return
+    call doc%get_text('/nombre', got, parse_error)
+    call doc%get_int('/stock', whole, parse_error)
+    call record('connect '//how//': nombre y stock', got == text .and. whole == stock, 'rest', iteration, candidate)
+    call doc%get_text('/creado', got, parse_error)
+    call record('connect '//how//': el timestamp vuelve como ISO', got == iso, 'rest', iteration, candidate)
+    call doc%get_logical('/activo', got_flag, parse_error)
+    call record('connect '//how//': bool', got_flag .eqv. flag, 'rest', iteration, candidate)
+    ok_cleared = (doc%type_of('/precio') == 'null') .eqv. clear_precio
+    if (clear_peso) then
+      ok_cleared = ok_cleared .and. doc%type_of('/peso') == 'null'
+    else
+      call doc%get_real('/peso', number, parse_error)
+      ok_cleared = ok_cleared .and. abs(number - fraction) <= 1.0e-9_real64*max(1.0_real64, abs(fraction))
+    end if
+    call record('connect '//how//': lo que se limpia es null y lo demás conserva su valor', ok_cleared, 'rest', iteration, &
+                candidate)
+  end subroutine check_body
+
+
+  subroutine rest_body(media, body, names, numbers, kinds, result, binary, error)
+    character(len=*), intent(in) :: media, body
+    character(len=*), intent(in) :: names(:), kinds(:)
+    integer, intent(in) :: numbers(:)
+    character(len=:), allocatable, intent(out) :: result
+    logical, intent(out) :: binary
+    type(error_t), allocatable, intent(out) :: error
+    type(request_t) :: request
+
+    request = new_request('POST', '/x', body)
+    call request%add_header('Content-Type', media)
+    call connect_rest_body(request, names, numbers, kinds, result, binary, error)
+  end subroutine rest_body
 
   ! ---- contrato de NaN e infinito ----
 

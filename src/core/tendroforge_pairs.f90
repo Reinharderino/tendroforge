@@ -17,6 +17,7 @@ module tendroforge_pairs
     integer :: used = 0
   contains
     procedure :: add
+    procedure :: set
     procedure :: count => count_items
     procedure :: has
     procedure :: get
@@ -47,6 +48,20 @@ contains
     self%items(self%used)%name = name
     self%items(self%used)%value = value
   end subroutine add
+
+  !> Reemplaza el valor de `name` (la primera aparición) o lo agrega si no estaba.
+  pure subroutine set(self, name, value)
+    class(pair_list_t), intent(inout) :: self
+    character(len=*), intent(in) :: name, value
+    integer :: at
+
+    at = self%index_of(name)
+    if (at > 0) then
+      self%items(at)%value = value
+    else
+      call self%add(name, value)
+    end if
+  end subroutine set
 
   pure integer function count_items(self)
     class(pair_list_t), intent(in) :: self

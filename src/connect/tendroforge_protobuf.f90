@@ -7,7 +7,8 @@ module tendroforge_protobuf
   use, intrinsic :: iso_fortran_env, only: int64, real64
   implicit none
   private
-  public :: pb_writer_t, pb_reader_t, WIRE_VARINT, WIRE_FIXED64, WIRE_LENGTH, WIRE_FIXED32, parse_iso_timestamp
+  public :: pb_writer_t, pb_reader_t, WIRE_VARINT, WIRE_FIXED64, WIRE_LENGTH, WIRE_FIXED32
+  public :: parse_iso_timestamp, format_iso_timestamp, read_timestamp
 
   integer, parameter :: WIRE_VARINT = 0, WIRE_FIXED64 = 1, WIRE_LENGTH = 2, WIRE_FIXED32 = 5
   integer, parameter :: MAX_VARINT_BYTES = 10
@@ -211,6 +212,88 @@ contains
     seconds = days*86400_int64 + int(hour, int64)*3600_int64 + int(minute, int64)*60_int64 + int(second, int64)
     ok = .true.
   end subroutine parse_iso_timestamp
+
+  !> Lo inverso de `parse_iso_timestamp`: "AAAA-MM-DDTHH:MM:SS[.ffffff]Z" desde segundos y nanosegundos desde 1970 UTC. Los
+  !> nanosegundos se redondean hacia abajo a microsegundos, que es lo que guarda PostgreSQL. `ok` es falso fuera de los años
+  !> 1 a 9999 o con nanosegundos fuera de [0, 999999999].
+  pure subroutine format_iso_timestamp(seconds, nanos, iso, ok)
+    integer(int64), intent(in) :: seconds
+    integer, intent(in) :: nanos
+    character(len=:), allocatable, intent(out) :: iso
+    logical, intent(out) :: ok
+    integer(int64) :: days, rest, z, era, doe, yoe, doy, mp
+    integer :: year, month, day, hour, minute, second, micros
+    character(len=32) :: buffer
+
+    iso = ''
+    ok = nanos >= 0 .and. nanos <= 999999999
+    if (.not. ok) return
+    days = seconds/86400_int64
+    rest = seconds - days*86400_int64
+    if (rest < 0) then
+      rest = rest + 86400_int64
+      days = days - 1
+    end if
+    ! civil_from_days (Howard Hinnant)
+    z = days + 719468_int64
+    era = merge(z, z - 146096_int64, z >= 0)/146097_int64
+    doe = z - era*146097_int64
+    yoe = (doe - doe/1460_int64 + doe/36524_int64 - doe/146096_int64)/365_int64
+    doy = doe - (365_int64*yoe + yoe/4_int64 - yoe/100_int64)
+    mp = (5_int64*doy + 2_int64)/153_int64
+    day = int(doy - (153_int64*mp + 2_int64)/5_int64 + 1_int64)
+    month = int(merge(mp + 3_int64, mp - 9_int64, mp < 10_int64))
+    year = int(yoe + era*400_int64) + merge(1, 0, month <= 2)
+    ok = year >= 1 .and. year <= 9999
+    if (.not. ok) return
+    hour = int(rest/3600_int64)
+    minute = int(mod(rest, 3600_int64)/60_int64)
+    second = int(mod(rest, 60_int64))
+    micros = nanos/1000
+    if (micros == 0) then
+      write (buffer, '(i4.4,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a)') year, '-', month, '-', day, 'T', hour, ':', minute, ':', &
+        second, 'Z'
+    else
+      write (buffer, '(i4.4,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a,i6.6,a)') year, '-', month, '-', day, 'T', hour, ':', &
+        minute, ':', &
+        second, '.', micros, 'Z'
+    end if
+    iso = trim(buffer)
+  end subroutine format_iso_timestamp
+
+  !> Un `google.protobuf.Timestamp` ya extraído de un campo anidado: `seconds` (1) y `nanos` (2). Cualquier otro campo se ignora.
+  subroutine read_timestamp(encoded, seconds, nanos, ok)
+    character(len=*), intent(in) :: encoded
+    integer(int64), intent(out) :: seconds
+    integer, intent(out) :: nanos
+    logical, intent(out) :: ok
+    type(pb_reader_t) :: reader
+    integer(int64) :: value
+    integer :: number, wire
+    logical :: more
+
+    seconds = 0
+    nanos = 0
+    ok = .true.
+    call reader%init(encoded)
+    do
+      call reader%next(number, wire, more)
+      if (.not. more) then
+        ok = reader%at_end()
+        return
+      end if
+      if (number == 1 .and. wire == WIRE_VARINT) then
+        call reader%read_varint(seconds, ok)
+      else if (number == 2 .and. wire == WIRE_VARINT) then
+        call reader%read_varint(value, ok)
+        if (ok) ok = value >= 0 .and. value <= 999999999_int64
+        nanos = int(value)
+      else
+        call reader%skip(wire, ok)
+      end if
+      if (.not. ok) return
+    end do
+  end subroutine read_timestamp
 
   !> Días desde 1970-01-01 de una fecha del calendario gregoriano (el algoritmo de Howard Hinnant).
   pure function days_from_civil(year, month, day) result(days)

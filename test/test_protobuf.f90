@@ -3,12 +3,14 @@
 program test_protobuf
   use, intrinsic :: iso_fortran_env, only: int64, real64
   use checks, only: check, check_text, finish
-  use tendroforge_protobuf, only: pb_reader_t, pb_writer_t, parse_iso_timestamp, WIRE_FIXED64, WIRE_LENGTH, WIRE_VARINT
+  use tendroforge_protobuf, only: format_iso_timestamp, parse_iso_timestamp, pb_reader_t, pb_writer_t, read_timestamp
+  use tendroforge_protobuf, only: WIRE_FIXED64, WIRE_LENGTH, WIRE_VARINT
   implicit none
 
   call test_writing()
   call test_reading()
   call test_timestamps()
+  call test_timestamp_formatting()
   call finish()
 
 contains
@@ -188,6 +190,73 @@ contains
     call reject('2026/12/31 19:57:47')
     call reject('2026-12-31')
   end subroutine test_timestamps
+
+  !> Lo inverso de parse_iso_timestamp, contra los mismos valores de date(1) y en un recorrido de un siglo y medio.
+  subroutine test_timestamp_formatting()
+    character(len=:), allocatable :: iso
+    integer(int64) :: seconds, back, step
+    integer :: nanos
+    logical :: ok, ok_back, all_round_trip
+    type(pb_writer_t) :: inner
+    integer(int64) :: read_seconds
+    integer :: read_nanos
+
+    call format_iso_timestamp(1798747067_int64, 0, iso, ok)
+    call check_text('1798747067 -> 2026-12-31T19:57:47Z', iso, '2026-12-31T19:57:47Z')
+    call format_iso_timestamp(951825600_int64, 0, iso, ok)
+    call check_text('un 29 de febrero bisiesto', iso, '2000-02-29T12:00:00Z')
+    call format_iso_timestamp(-1_int64, 0, iso, ok)
+    call check_text('un segundo antes de 1970', iso, '1969-12-31T23:59:59Z')
+    call format_iso_timestamp(0_int64, 0, iso, ok)
+    call check_text('el origen', iso, '1970-01-01T00:00:00Z')
+    call format_iso_timestamp(253402300799_int64, 0, iso, ok)
+    call check_text('el último segundo del año 9999', iso, '9999-12-31T23:59:59Z')
+    call format_iso_timestamp(-2203891200_int64, 0, iso, ok)
+    call check_text('1900-03-01 (1900 no es bisiesto)', iso, '1900-03-01T00:00:00Z')
+    call format_iso_timestamp(1798747067_int64, 123456000, iso, ok)
+    call check_text('con microsegundos', iso, '2026-12-31T19:57:47.123456Z')
+    call format_iso_timestamp(1798747067_int64, 123456789, iso, ok)
+    call check_text('los nanosegundos se truncan a microsegundos', iso, '2026-12-31T19:57:47.123456Z')
+    call format_iso_timestamp(0_int64, 1000, iso, ok)
+    call check_text('un microsegundo', iso, '1970-01-01T00:00:00.000001Z')
+
+    call format_iso_timestamp(253402300800_int64, 0, iso, ok)
+    call check('el año 10000 no cabe', .not. ok)
+    call format_iso_timestamp(-62135596801_int64, 0, iso, ok)
+    call check('antes del año 1 no cabe', .not. ok)
+    call format_iso_timestamp(0_int64, -1, iso, ok)
+    call check('nanosegundos negativos se rechazan', .not. ok)
+    call format_iso_timestamp(0_int64, 1000000000, iso, ok)
+    call check('nanosegundos de un segundo entero se rechazan', .not. ok)
+
+    all_round_trip = .true.
+    step = 86400_int64*37 + 12345_int64
+    do seconds = -3000000000_int64, 3000000000_int64, step
+      nanos = int(mod(abs(seconds), 1000000_int64))*1000
+      call format_iso_timestamp(seconds, nanos, iso, ok)
+      call parse_iso_timestamp(iso, back, read_nanos, ok_back)
+      if (.not. (ok .and. ok_back .and. back == seconds .and. read_nanos == nanos)) all_round_trip = .false.
+    end do
+    call check('formatear y volver a leer 160 años da lo mismo', all_round_trip)
+
+    call inner%int64(1, 1798747067_int64)
+    call inner%int32(2, 500000000)
+    call read_timestamp(inner%contents(), read_seconds, read_nanos, ok)
+    call check('lee un Timestamp anidado', ok .and. read_seconds == 1798747067_int64 .and. read_nanos == 500000000)
+    call read_timestamp('', read_seconds, read_nanos, ok)
+    call check('un Timestamp vacío es el origen', ok .and. read_seconds == 0 .and. read_nanos == 0)
+    inner = pb_writer_t()
+    call inner%int32(2, -5)
+    call read_timestamp(inner%contents(), read_seconds, read_nanos, ok)
+    call check('nanos negativos se rechazan', .not. ok)
+    inner = pb_writer_t()
+    call inner%string(9, 'otro campo')
+    call inner%int64(1, 60_int64)
+    call read_timestamp(inner%contents(), read_seconds, read_nanos, ok)
+    call check('un campo desconocido se ignora', ok .and. read_seconds == 60)
+    call read_timestamp(char(8)//char(150), read_seconds, read_nanos, ok)
+    call check('un Timestamp cortado se rechaza', .not. ok)
+  end subroutine test_timestamp_formatting
 
   subroutine expect(iso, seconds, nanos)
     character(len=*), intent(in) :: iso
