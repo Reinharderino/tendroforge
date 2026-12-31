@@ -71,6 +71,8 @@ contains
     call put(name//'/src/'//name//'_http.f90f', HTTP_MODULE(), name)
     call put(name//'/test/test_'//name//'.f90', TEST_PROGRAM(), name)
     call put(name//'/README.md', README(), name)
+    call put(name//'/Dockerfile', DOCKERFILE(), name)
+    call put(name//'/.dockerignore', 'build/'//NL//'.git/'//NL, name)
     if (len(error) > 0) return
   end subroutine new_app
 
@@ -172,6 +174,44 @@ contains
            'end program test_{{n}}'//NL
   end function TEST_PROGRAM
 
+  function DOCKERFILE() result(text)
+    character(len=:), allocatable :: text
+    text = '# Imagen mínima de la app. Antes: forge build . (los .f90 generados van en el repositorio).'//NL// &
+           '#   docker build -t {{n}} .'//NL// &
+           'ARG BASE_IMAGE=ubuntu:24.04'//NL//NL// &
+           'FROM ${BASE_IMAGE} AS build'//NL// &
+           'RUN apt-get update \'//NL// &
+           ' && apt-get install -y --no-install-recommends gcc gfortran git libc6-dev libmicrohttpd-dev libpq-dev \'//NL// &
+           '    libargon2-dev libssl-dev libcurl4-openssl-dev ca-certificates \'//NL// &
+           ' && rm -rf /var/lib/apt/lists/*'//NL//NL// &
+           '# fpm se compila desde su fuente única: así la imagen sirve en amd64 y arm64.'//NL// &
+           'ADD --checksum=sha256:a620bbb6dcb6f704badb63dd0d3b944fd437b3a8e2e4e3acd54ac23ea06bd81b \'//NL// &
+           '    https://github.com/fortran-lang/fpm/releases/download/v0.14.0/fpm-0.14.0.F90 /tmp/fpm/fpm.F90'//NL// &
+           'RUN cd /tmp/fpm && gfortran -O1 -fopenmp fpm.F90 -o /usr/local/bin/fpm'//NL//NL// &
+           'WORKDIR /src'//NL// &
+           'COPY . /src'//NL// &
+           '# Los límites de arreglos se comprueban también en producción: un índice erróneo aborta el proceso'//NL// &
+           '# (y el orquestador lo reinicia) en lugar de leer memoria ajena.'//NL// &
+           'RUN fpm install --prefix /out --flag "-O2 -g -fcheck=bounds -fstack-protector-strong" \'//NL// &
+           ' && mv "/out/bin/{{n}}" /out/bin/app \'//NL// &
+           ' && mkdir -p /out/migrations \'//NL// &
+           ' && cp -r migrations/. /out/migrations/ \'//NL// &
+           ' && cp -r build/dependencies/tendroforge/assets /out/assets'//NL//NL// &
+           'FROM ${BASE_IMAGE}'//NL// &
+           'RUN apt-get update \'//NL// &
+           ' && apt-get install -y --no-install-recommends libgfortran5 libmicrohttpd12t64 libpq5 libargon2-1 libssl3t64 \'//NL// &
+           '    libcurl4t64 ca-certificates \'//NL// &
+           ' && rm -rf /var/lib/apt/lists/*'//NL// &
+           'COPY --from=build /out/bin/app /usr/local/bin/app'//NL// &
+           '# MIGRATIONS_DIR y ASSETS_DIR valen "migrations" y "assets" por defecto, relativos a este directorio.'//NL// &
+           'WORKDIR /app'//NL// &
+           'COPY --from=build /out/migrations /app/migrations'//NL// &
+           'COPY --from=build /out/assets /app/assets'//NL// &
+           'USER 65532:65532'//NL// &
+           'EXPOSE 8080'//NL// &
+           'ENTRYPOINT ["/usr/local/bin/app"]'//NL
+  end function DOCKERFILE
+
   function README() result(text)
     character(len=:), allocatable :: text
     text = '# {{n}}'//NL//NL// &
@@ -180,13 +220,14 @@ contains
            'forge build .   # cada .f90f -> su .f90'//NL// &
            'fpm test        # la prueba de ejemplo'//NL// &
            'fpm run          # http://localhost:8080/api/hola'//NL// &
+           'docker build -t {{n}} .   # imagen mínima, sin root'//NL// &
            '```'//NL//NL// &
            '`forge` se compila desde `tools/forge` del framework: `fpm run forge -- build <esta carpeta>`.'//NL//NL// &
            'Rutas nuevas: un módulo con `register_x(app)` bajo `src/`; `modules app_modules`'//NL// &
            '(en `src/app.f90f`) lo encuentra solo.'//NL// &
            'Una tabla: una migración en `migrations/`, `forge schema`, y un bloque `entity` en un `.f90f`.'//NL//NL// &
-           'Las fuentes y el tema del framework salen de `ASSETS_DIR` (por defecto `assets/`); sin ellos las páginas usan'//NL// &
-           'las fuentes del sistema. Copia o apunta a la carpeta `assets/` de TendroForge si usas `/admin` o `pages`.'//NL
+           'La imagen incluye las fuentes y el tema del framework. Con `fpm run`, apunta `ASSETS_DIR` a'//NL// &
+           '`build/dependencies/tendroforge/assets` (o a su carpeta `assets/`) o las páginas usarán las fuentes del sistema.'//NL
   end function README
 
 end module forge_new

@@ -15,7 +15,8 @@ contains
     character(len=*), parameter :: APP = 'prueba_nueva_app'
     character(len=:), allocatable :: error, text
     character(len=*), parameter :: FILES(*) = [character(len=40) :: '/fpm.toml', '/app/main.f90', '/src/app.f90f', &
-      '/src/prueba_nueva_app_http.f90f', '/test/test_prueba_nueva_app.f90', '/README.md', '/.gitignore', '/migrations/.gitkeep']
+      '/src/prueba_nueva_app_http.f90f', '/test/test_prueba_nueva_app.f90', '/README.md', &
+      '/Dockerfile', '/.dockerignore', '/.gitignore', '/migrations/.gitkeep']
     logical :: exists
     integer :: i
 
