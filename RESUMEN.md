@@ -98,6 +98,7 @@ modulares** que se despliegan como contenedor en Kubernetes o ECS. Debe incluir:
 | Fuente de verdad | La base: migraciones SQL, leídas a un `schema.snapshot` commiteado |
 | Glosario | [docs/GLOSARIO.md](docs/GLOSARIO.md) define el lenguaje; las pruebas exigen que esté completo y que sus ejemplos se traduzcan |
 | Contratos | Como TypeScript: `forge` los comprueba mirando todo el proyecto y no dejan rastro en ejecución. `sealed` cierra a su módulo; un tipo cumple varias interfaces, y la primera es su padre |
+| Fuzz | Entradas generadas y mutadas contra JSON, percent-encoding, formularios, cookies, base64url y el transpilador; corta y fija en `check.sh`, larga con ASAN/UBSAN (`scripts/fuzz.sh`, workflow nocturno). NaN e infinito: la entrada los rechaza, la salida escribe `null` |
 | Wiki | Se edita en `docs/wiki` y `.github/workflows/wiki.yml` la publica en GitHub al subir a `main`; las pruebas traducen sus ejemplos |
 | Generación | `.f90f` = Fortran con extensiones, transpilado al compilar; lo generado no se edita y se extiende con submódulos |
 | Protobuf | En la etapa 5: `forge build` escribe un `.proto` por tabla desde el snapshot, con números de campo estables guardados en él |

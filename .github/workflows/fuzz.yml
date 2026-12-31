@@ -1,0 +1,27 @@
+name: Fuzz
+# Corrida larga con ASAN y UBSAN. La corta, de semilla fija, ya corre en CI dentro de check.sh.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: "Vueltas por objetivo"
+        default: "20000"
+      seeds:
+        description: "Cantidad de semillas"
+        default: "5"
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y gfortran libmicrohttpd-dev libpq-dev libargon2-dev libssl-dev libcurl4-openssl-dev
+      - run: |
+          curl -fsSL -o /tmp/fpm.F90 https://github.com/fortran-lang/fpm/releases/download/v0.14.0/fpm-0.14.0.F90
+          echo "a620bbb6dcb6f704badb63dd0d3b944fd437b3a8e2e4e3acd54ac23ea06bd81b  /tmp/fpm.F90" | sha256sum -c -
+          gfortran -O1 -fopenmp /tmp/fpm.F90 -o /tmp/fpm && sudo install /tmp/fpm /usr/local/bin/fpm
+      - run: scripts/fuzz.sh "${{ inputs.iterations || '20000' }}" "${{ inputs.seeds || '5' }}"
